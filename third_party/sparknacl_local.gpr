@@ -1,0 +1,18 @@
+project Sparknacl_Local is
+
+   for Source_Dirs use ("sparknacl/src");
+   for Object_Dir use "../obj/sparknacl";
+   for Create_Missing_Dirs use "True";
+
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-O2",
+         "-gnatn",
+         "-fno-tree-vrp",
+         "-ffunction-sections",
+         "-fdata-sections",
+         "-gnatw.X",
+         "-gnatQ");
+   end Compiler;
+
+end Sparknacl_Local;

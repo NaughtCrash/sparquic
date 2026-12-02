@@ -1,0 +1,7 @@
+out
+*.swp
+vc_view.ini
+*.a
+*.o
+*.ali
+*~

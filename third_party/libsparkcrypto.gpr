@@ -1,0 +1,22 @@
+project Libsparkcrypto is
+
+   for Source_Dirs use
+     ("libsparkcrypto/src/ada/nullio",
+      "libsparkcrypto/src/ada/generic",
+      "libsparkcrypto/src/shared/little_endian",
+      "libsparkcrypto/src/shared/generic");
+
+   for Object_Dir use "../obj/libsparkcrypto";
+   for Create_Missing_Dirs use "True";
+
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-gnat2012",
+         "-gnata",
+         "-gnatn",
+         "-O2",
+         "-g");
+      for Local_Configuration_Pragmas use "libsparkcrypto/build/pragmas.adc";
+   end Compiler;
+
+end Libsparkcrypto;

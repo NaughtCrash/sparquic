@@ -1,0 +1,12 @@
+project HMAC_Ada_Local is
+
+   for Source_Dirs use ("hmac_ada/src");
+   for Object_Dir use "../obj/hmac_ada";
+   for Create_Missing_Dirs use "True";
+
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-g", "-O2", "-gnatwa", "-gnatW8", "-gnatyM120", "-gnat2022");
+   end Compiler;
+
+end HMAC_Ada_Local;

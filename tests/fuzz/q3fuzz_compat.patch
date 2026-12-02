@@ -1,0 +1,461 @@
+diff --git a/main/generation_fuzzer.py b/main/generation_fuzzer.py
+index 22f3f94..4672f72 100755
+--- a/main/generation_fuzzer.py
++++ b/main/generation_fuzzer.py
+@@ -339,7 +339,8 @@ class Fuzzer():
+                     print("\n\t\tSend {} requests in parallel for {} sec. with {} sec. interval"
+                             .format( self.parallel_requests, self.duration, self.interval ))
+                 
+-                for _ in range(int(self.duration/self.interval)):
++                rounds = max(1, int(round(self.duration / self.interval))) if self.interval > 0 else 1
++                for _ in range(rounds):
+ 
+                     for __ in range(self.parallel_requests):
+ 
+@@ -347,11 +348,12 @@ class Fuzzer():
+                         executor.submit(self.execute_attack, 
+                                                     fuzzed_entity,
+                                                     moving_msgs=moving_msgs)
+-                    # time.sleep(self.interval) # TODO: temp
++                    if self.interval > 0:
++                        time.sleep(self.interval)
+ 
+             # check if we can establish a connection with the server.
+             # if we can't, then the server is down
+-            # self.check_server_liveness() # TODO: temp
++            self.check_server_liveness()
+ 
+             self._restart_remote_server()
+             
+@@ -374,39 +376,41 @@ class Fuzzer():
+         """
+ 
+         h3client = HttpClient(self.quic_conf, self.hostname)
+-
+-        h3client.connect()
+-        res1 = h3client.read_from_buffer()  # Receive any response from the server
+-
+-        # Complete the connection by sending handshake completion messages
+-        h3client.complete_connection()
+-        res2 = h3client.read_from_buffer()
+-
+-        # print("res2 = {}".format(res2))
+-
+-        if QUIC_FRAME_ABBREVIATIONS['HANDSHAKE_DONE'] not in res2:
+-            raise Exception("Server did not complete handshake")
+-        
+-        if self.verbose:
+-            print("\t\tServer is UP")
++        h3client.default_timeout = 0.150
++        h3client.drain_timeout = 0.002
++        h3client.sock.settimeout(h3client.default_timeout)
++        try:
++            res0 = h3client.connect()
++            res_c = h3client.complete_connection()
++            combined = ",".join([str(res0), str(res_c)])
++            if QUIC_FRAME_ABBREVIATIONS['HANDSHAKE_DONE'] not in combined:
++                res2 = h3client.read_from_buffer()
++                combined = ",".join([combined, str(res2)])
++
++            if QUIC_FRAME_ABBREVIATIONS['HANDSHAKE_DONE'] not in combined:
++                raise Exception(f"Server did not complete handshake ({combined})")
++            
++            if self.verbose:
++                print("\t\tServer is UP")
++        finally:
++            h3client.close_local_socket()
+ 
+ 
+     def execute_attack(self, fuzzed_entity:QuicPacket, moving_msgs:List[QuicPacket]=[]) -> None:
+         
+         # Ignore errors during the attack.
+         # Once the attack completes, we will check the server liveness. At that point, we will care about the connection errors.
++        h3client = None
+         try: 
+             h3client = HttpClient(self.quic_conf, self.hostname)
+ 
+             # Connection Initialization
+-            h3client.connect()
+-            connect_response = h3client.read_from_buffer()  # Receive any response from the server
++            connect_response = h3client.connect()
+             if self.verbose:
+                 print("\t\tConnection: {}. Connection Response: {}".format(h3client.connection._host_cids[0].cid.hex(), connect_response) )
+ 
+             # Complete the connection by sending handshake completion messages
+-            h3client.complete_connection()
+-            completion_response = h3client.read_from_buffer()
++            completion_response = h3client.complete_connection()
+             if self.verbose:
+                 print("\t\tConnection: {}. Handshake Response: {}".format(h3client.connection._host_cids[0].cid.hex(), completion_response) )
+ 
+@@ -426,7 +430,8 @@ class Fuzzer():
+                 print(e)
+             
+         finally:
+-            h3client.close_local_socket()
++            if h3client is not None:
++                h3client.close_local_socket()
+ 
+ 
+     def _find_message_by_packet_number(self, packet_number:int) -> Packet:
+@@ -1194,15 +1199,15 @@ if __name__ == "__main__":
+     parser.add_argument(
+         "-i",
+         "--interval",
+-        type=int,
+-        default=1,
++        type=float,
++        default=1.0,
+         help="Time to wait before sending the next parallel requests (in sec.) (default 1)"
+     )
+     parser.add_argument(
+         "-d",
+         "--duration",
+-        type=int,
+-        default=60,
++        type=float,
++        default=60.0,
+         help="The length of attack (in sec.) (default 60)"
+     )
+     parser.add_argument(
+diff --git a/main/libs/http_client.py b/main/libs/http_client.py
+index 687a431..844b4e9 100755
+--- a/main/libs/http_client.py
++++ b/main/libs/http_client.py
+@@ -20,17 +20,31 @@ from .util import beautify_message_string, QUIC_FRAME_ABBREVIATIONS
+ 
+ from .dissector import MSGDissector, QuicAck
+ 
++_DNS_CACHE = {}
++
+ class HttpClient():
+     def __init__(self, quic_conf: QuicConfiguration, hostname: str) -> None:
++        if ":" in hostname:
++            host_only, port_s = hostname.rsplit(":", 1)
++            self.port = int(port_s)
++        else:
++            host_only = hostname
++            self.port = 443
++        if host_only not in _DNS_CACHE:
++            _DNS_CACHE[host_only] = socket.gethostbyname(host_only)
++        resolved_ip = _DNS_CACHE[host_only]
+         self.quic_conf = quic_conf
+         self.quic_conf.original_version = 1
+-        self.quic_conf.server_name = hostname # OLS requires. normally set in async module's connect()
+-        self.hostname = hostname
+-        self.network_path = QuicNetworkPath(hostname)
++        self.quic_conf.server_name = host_only # OLS requires. normally set in async module's connect()
++        self.hostname = resolved_ip
++        self.network_path = QuicNetworkPath((resolved_ip, self.port))
+         self.connection = QuicConnection(configuration=self.quic_conf)
+         self._http = H3Connection(self.connection)
+         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM) # UDP
+-        self.sock.settimeout(0.1)
++        self.default_timeout = 0.008
++        self.drain_timeout = 0.001
++        self.sock.settimeout(self.default_timeout)
++        self.last_connect_response = ""
+         self.handler = MSGHandler(qc = self.connection)
+         self.msg_crafter = MSGCrafter(http_client=self)
+         self.received_packet_numbers = set()
+@@ -220,7 +234,8 @@ class HttpClient():
+         
+         self.send_quic_frames_from_builder(builder)
+         
+-        return self.read_from_buffer()
++        self.last_connect_response = self.read_from_buffer()
++        return self.last_connect_response
+     
+     def complete_connection(self) -> str:
+         """
+@@ -235,12 +250,17 @@ class HttpClient():
+         
+         def wait_till_crypto_is_ready():
+ 
+-            for _ in range(50):
++            for _ in range(4):
+                 if self._http._quic._cryptos[Epoch.HANDSHAKE].send.is_valid() and \
+                     self._http._quic._cryptos[Epoch.ONE_RTT].send.is_valid():
+                     break
+-                else:
+-                    self.read_from_buffer()
++                if "CC" in self.last_connect_response or getattr(self.connection, "_close_event", None) is not None:
++                    self.close_local_socket()
++                    raise Exception("Server rejected connection with CC")
++                r = self.read_from_buffer()
++                if "CC" in r:
++                    self.close_local_socket()
++                    raise Exception("Server rejected connection with CC")
+             else:
+                 self.close_local_socket()
+                 raise Exception("The Encoding crypto is not valid to send data. Is your server up?")            
+@@ -255,7 +275,7 @@ class HttpClient():
+         
+         crypto_frame = None
+         # Wait till the server finishes sending all the CRYPTO data
+-        for _ in range(50):
++        for _ in range(5):
+             crypto_frame = crypto_streams.sender.get_frame(1135)  # TODO: calculate max_size dynamically instead of giving static number
+             if crypto_frame is not None: 
+                 break
+@@ -282,7 +302,7 @@ class HttpClient():
+         datagrams, packets = builder.flush()
+ 
+         for data in datagrams:
+-            self.sock.sendto(data, (self.hostname, 443))
++            self.sock.sendto(data, (self.hostname, self.port))
+ 
+     def read_from_buffer(self, respond_with_ack:bool=False) -> str:
+         """
+@@ -292,15 +312,20 @@ class HttpClient():
+             res: human-readable QUIC / HTTP3 message
+         """
+         res = ''
++        got_any = False
++        self.sock.settimeout(self.default_timeout)
+ 
+         try:
+             while True:
+                 # Receive raw data from UDP socket
+                 data, addr = self.sock.recvfrom(2048)  # Adjust buffer size as needed
++                if not got_any:
++                    got_any = True
++                    self.sock.settimeout(self.drain_timeout)
+ 
+                 res_per_packet = self.receive_datagram(data, now=time.process_time(), respond_with_ack=respond_with_ack)
+ 
+-                if res_per_packet != '':
++                if res_per_packet:
+                     res += res_per_packet
+                     res += ','
+                     # res += '|'
+@@ -313,6 +338,11 @@ class HttpClient():
+             else:
+                 res="\u2298"
+             return res
++        finally:
++            try:
++                self.sock.settimeout(self.default_timeout)
++            except Exception:
++                pass
+ 
+     def receive_datagram(self, data: bytes, now: float, respond_with_ack:bool) -> str:
+         """
+diff --git a/main/libs/statemachine.py b/main/libs/statemachine.py
+index 64751e4..08d064e 100755
+--- a/main/libs/statemachine.py
++++ b/main/libs/statemachine.py
+@@ -131,7 +131,7 @@ class TrafficModeller(object):
+         self.sm.add_transition('HANDSHAKE => '+quicmsg_rcvd, source='HANDSHAKING', dest='CONNECTED') # We skip recording condition; it is just a simple transition before connection
+         h3client.close_connection()
+ 
+-        for _ in range(10):
++        for _ in range(3):
+             ### Expand candidate states in this level ###
+             print("\033[31m[LEVEL %d] STATE MACHINE EXPANSION started at %s\033[0m" % (self.current_level, time.ctime(time.time())))
+             self.is_pruning = False
+@@ -157,32 +157,24 @@ class TrafficModeller(object):
+             ### Graph drawing ###
+             graphname = "%s/level_" % self.outdir + str(self.current_level)
+ 
+-            graph = self.sm.get_graph()
+-            
+-            # Style setting on the entire graph
+-            graph.graph_attr.update(
+-                {
+-                    'ranksep': '2.5'
+-                })
+-            # Style setting on nodes
+-            for node in graph.nodes():
+-                node.attr.update({
+-                    'shape': 'ellipse',
+-                    'fontname': 'DejaVu Sans',
+-                    'fontsize': '14',
+-                    'label': node.name
+-                })
+-            # Style setting on edges
+-            for edge in graph.edges():
+-                # edge.attr['xlabel'] = edge.attr['label']
+-                # del edge.attr['label']
+-                edge.attr.update({
+-                    'fontname': 'DejaVu Sans',
+-                    'fontsize': '12'
+-                })
+-
+-            # draw with default resolutions
+-            graph.draw(graphname+".png", format="png", prog='dot') # format can be "svg" for clear visualization when zoomed in
++            try:
++                graph = self.sm.get_graph()
++                graph.graph_attr.update({'ranksep': '2.5'})
++                for node in graph.nodes():
++                    node.attr.update({
++                        'shape': 'ellipse',
++                        'fontname': 'DejaVu Sans',
++                        'fontsize': '14',
++                        'label': node.name
++                    })
++                for edge in graph.edges():
++                    edge.attr.update({
++                        'fontname': 'DejaVu Sans',
++                        'fontsize': '12'
++                    })
++                graph.draw(graphname+".png", format="png", prog='dot')
++            except Exception:
++                pass
+ 
+             with open(graphname+".json", "w") as jsonfile:
+                 json.dump(self.sm.markup, jsonfile, indent=2)
+diff --git a/main/mutation_fuzzer.py b/main/mutation_fuzzer.py
+index ba97b6c..84c92aa 100755
+--- a/main/mutation_fuzzer.py
++++ b/main/mutation_fuzzer.py
+@@ -295,7 +295,8 @@ class Fuzzer():
+                         print("\n\t\tSend {} requests in parallel for {} sec. with {} sec. interval with each of {} following messages"
+                               .format( self.parallel_requests, self.duration, self.interval, len(following_msgs) ))
+                     
+-                    for _ in range(int(self.duration/self.interval)):
++                    rounds = max(1, int(round(self.duration / self.interval))) if self.interval > 0 else 1
++                    for _ in range(rounds):
+ 
+                         for __ in range(self.parallel_requests):
+ 
+@@ -306,7 +307,8 @@ class Fuzzer():
+                                                         preceding_quic_frames=preceding_quic_frames,
+                                                         succeeding_quic_frames=succeeding_quic_frames,
+                                                         following_msg=following_msg)
+-                        time.sleep(self.interval)
++                        if self.interval > 0:
++                            time.sleep(self.interval)
+ 
+                 # check if we can establish a connection with the server.
+                 # if we can't, then the server is down
+@@ -341,19 +343,24 @@ class Fuzzer():
+         """
+ 
+         h3client = HttpClient(self.quic_conf, self.hostname)
+-
+-        h3client.connect()
+-        res1 = h3client.read_from_buffer()  # Receive any response from the server
+-
+-        # Complete the connection by sending handshake completion messages
+-        h3client.complete_connection()
+-        res2 = h3client.read_from_buffer()
+-
+-        if QUIC_FRAME_ABBREVIATIONS['HANDSHAKE_DONE'] not in res2:
+-            raise Exception("Server did not complete handshake")
+-        
+-        if self.verbose:
+-            print("\t\tServer is UP")
++        h3client.default_timeout = 0.150
++        h3client.drain_timeout = 0.002
++        h3client.sock.settimeout(h3client.default_timeout)
++        try:
++            res0 = h3client.connect()
++            res_c = h3client.complete_connection()
++            combined = ",".join([str(res0), str(res_c)])
++            if QUIC_FRAME_ABBREVIATIONS['HANDSHAKE_DONE'] not in combined:
++                res2 = h3client.read_from_buffer()
++                combined = ",".join([combined, str(res2)])
++
++            if QUIC_FRAME_ABBREVIATIONS['HANDSHAKE_DONE'] not in combined:
++                raise Exception(f"Server did not complete handshake ({combined})")
++            
++            if self.verbose:
++                print("\t\tServer is UP")
++        finally:
++            h3client.close_local_socket()
+ 
+ 
+     def execute_attack(self, 
+@@ -365,6 +372,7 @@ class Fuzzer():
+         
+         # Ignore errors during the attack.
+         # Once the attack completes, we will check the server liveness. At that point, we will care about the connection errors.
++        h3client = None
+         try: 
+             h3client = HttpClient(self.quic_conf, self.hostname)
+ 
+@@ -373,31 +381,28 @@ class Fuzzer():
+                 # we need to keeep the connection id as is, otherwise the client doesn't know which received packets correspond this connection
+                 fuzzed_entity.initial_source_connection_id = h3client.connection._host_cids[0].cid
+ 
+-                h3client.connect(fuzzed_entity)
+-                connect_response = h3client.read_from_buffer()
++                connect_response = h3client.connect(fuzzed_entity)
+                 if self.verbose:
+                     print("\t\tConnection: {}. Connection Response: {}".format(h3client.connection._host_cids[0].cid.hex(), connect_response) )
+ 
+-                h3client.complete_connection()
+-                completion_response = h3client.read_from_buffer()
++                completion_response = h3client.complete_connection()
+                 if self.verbose:
+                     print("\t\tConnection: {}. Handshake Response: {}".format(h3client.connection._host_cids[0].cid.hex(), completion_response) )
+                 
+-                following_trans_response = h3client.send_frames( following_msg, wait_for_response=(not self.no_response) )
+-                if self.verbose:
+-                    print("\t\tConnection: {}. Following Transition Response: {}".format(h3client.connection._host_cids[0].cid.hex(), following_trans_response) )
++                if following_msg:
++                    following_trans_response = h3client.send_frames( following_msg, wait_for_response=(not self.no_response) )
++                    if self.verbose:
++                        print("\t\tConnection: {}. Following Transition Response: {}".format(h3client.connection._host_cids[0].cid.hex(), following_trans_response) )
+ 
+             else:
+ 
+                 # Connection Initialization
+-                h3client.connect()
+-                connect_response = h3client.read_from_buffer()  # Receive any response from the server
++                connect_response = h3client.connect()
+                 if self.verbose:
+                     print("\t\tConnection: {}. Connection Response: {}".format(h3client.connection._host_cids[0].cid.hex(), connect_response) )
+ 
+                 # Complete the connection by sending handshake completion messages
+-                h3client.complete_connection()
+-                completion_response = h3client.read_from_buffer()
++                completion_response = h3client.complete_connection()
+                 if self.verbose:
+                     print("\t\tConnection: {}. Handshake Response: {}".format(h3client.connection._host_cids[0].cid.hex(), completion_response) )
+ 
+@@ -411,17 +416,17 @@ class Fuzzer():
+                 if self.verbose:
+                     print("\t\tConnection: {}. Fuzzed Transition Response: {}".format(h3client.connection._host_cids[0].cid.hex(), test_input_response))
+ 
+-                #h3client.replay_msg(following_msg) # TODO replay_msg() doesn't work. Don't make MSGDissector H3Client's object parameter
+-                following_trans_response = h3client.send_frames( following_msg, wait_for_response=(not self.no_response) ) 
+-                if self.verbose:
+-                    print("\t\tConnection: {}. Following Transition Response: {}".format(h3client.connection._host_cids[0].cid.hex(), following_trans_response) )
++                if following_msg:
++                    following_trans_response = h3client.send_frames( following_msg, wait_for_response=(not self.no_response) ) 
++                    if self.verbose:
++                        print("\t\tConnection: {}. Following Transition Response: {}".format(h3client.connection._host_cids[0].cid.hex(), following_trans_response) )
+ 
+         except Exception as e:
+-            raise e
+             if self.verbose:
+                 print(e)
+         finally:
+-            h3client.close_local_socket()
++            if h3client is not None:
++                h3client.close_local_socket()
+ 
+ 
+     def _find_message_by_packet_number(self, packet_number:int) -> Packet:
+@@ -1199,15 +1204,15 @@ if __name__ == "__main__":
+     parser.add_argument(
+         "-i",
+         "--interval",
+-        type=int,
+-        default=1,
++        type=float,
++        default=1.0,
+         help="Time to wait before sending the next parallel requests (in sec.) (default 1)"
+     )
+     parser.add_argument(
+         "-d",
+         "--duration",
+-        type=int,
+-        default=60,
++        type=float,
++        default=60.0,
+         help="The length of attack (in sec.) (default 60)"
+     )
+     parser.add_argument(

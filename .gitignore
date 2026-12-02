@@ -1,0 +1,21 @@
+# OS & editor clutter
+.DS_Store
+*.bak
+.als-alire
+
+# GNAT / GPRBuild / GNATprove / Alire build & proof caches
+obj/
+obj_release/
+bin/
+alire/
+.why3_cache/
+*.ali
+*.o
+*.bexch
+
+# Test & benchmark build outputs
+tests/obj/
+tests/bin/
+tests/bench/bench_loadgen
+tests/bench/quiche_bench_server/target/
+tests/interop/rust_quinn_client/target/

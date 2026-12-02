@@ -1,0 +1,14 @@
+with "hmac_ada_local";
+
+project HKDF_Ada_Local is
+
+   for Source_Dirs use ("hkdf_ada/src");
+   for Object_Dir use "../obj/hkdf_ada";
+   for Create_Missing_Dirs use "True";
+
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-g", "-O2", "-gnatwa", "-gnatW8", "-gnatyM120", "-gnat2022");
+   end Compiler;
+
+end HKDF_Ada_Local;

@@ -1,0 +1,15 @@
+[package]
+name = "quiche_bench_server"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+quiche = "0.23"
+mio = { version = "1", features = ["os-poll", "net"] }
+ring = "0.17"
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

@@ -1,0 +1,401 @@
+name: Sparquic Rigorous CI (Proofs, Linux/Windows/macOS, Interop, Fuzzing & vs-Quiche)
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # ===========================================================================
+  # 1. Formal Verification Gate — 100% SPARK Level 2 (All 40 Units, 0 Unproved)
+  # ===========================================================================
+  spark-proof:
+    name: SPARK Level 2 Proof (${{ matrix.shard_name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - shard_id: 1
+            shard_name: core-crypto-wire
+          - shard_id: 2
+            shard_name: tls13-qpack-http3
+            units: "sparquic-ed25519.adb sparquic-ecdsa_p256.adb sparquic-crypto.adb sparquic-initial_packet.adb sparquic-protected_packet.adb sparquic-tls13.adb sparquic-qpack.adb sparquic-http3.adb quic_client_main.adb"
+          - shard_id: 3
+            shard_name: stream-recovery-pools
+            units: "sparquic-stream.adb sparquic-recovery.adb sparquic-hs_pool.adb sparquic-server_state.adb sparquic-worker_pool.adb quic_server_main.adb"
+          - shard_id: 4
+            shard_name: connection-engine
+            units: "sparquic-connection.adb"
+          - shard_id: 5
+            shard_name: server-engine
+            units: "sparquic-server_engine.adb"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system OpenSSL headers
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
+
+      - name: Setup Alire CLI
+        uses: alire-project/setup-alire@v3
+        with:
+          version: "2.1.0"
+
+      - name: Cache Alire GNAT 14 & GNATprove 14.1.1 toolchains
+        id: cache-alire
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/alire
+          key: alire-spark-linux-gnat14.2.1-gp14.1.1-v1
+
+      - name: Install GNAT 14.2.1, GPRBuild & GNATprove 14.1.1
+        if: steps.cache-alire.outputs.cache-hit != 'true'
+        run: |
+          alr --non-interactive toolchain --select gnat_native=14.2.1 gprbuild
+          mkdir -p "$HOME/.local/share/alire/releases"
+          (cd "$HOME/.local/share/alire/releases" && alr --non-interactive get -o gnatprove=14.1.1)
+
+      - name: Cache Why3 SMT proof obligations
+        uses: actions/cache@v4
+        with:
+          path: .why3_cache
+          key: why3-${{ runner.os }}-shard${{ matrix.shard_id }}-${{ hashFiles('src/**/*.ads', 'src/**/*.adb', 'sparquic.gpr', 'spark.adc') }}
+          restore-keys: |
+            why3-${{ runner.os }}-shard${{ matrix.shard_id }}-
+
+      - name: Run strict SPARK Level 2 proof (--checks-as-errors=on --warnings=error)
+        run: |
+          GNAT_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gnat_native_*/bin/gnatmake | head -n 1)")"
+          GPR_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gprbuild_*/bin/gprbuild | head -n 1)")"
+          GP_BIN="$(ls -d "$HOME"/.local/share/alire/releases/gnatprove_*/bin/gnatprove | head -n 1)"
+          export PATH="$GNAT_DIR:$GPR_DIR:$(dirname "$GP_BIN"):$PATH"
+
+          if [ "${{ matrix.shard_id }}" = "1" ]; then
+            UNITS="$(python3 - <<'PY'
+          import pathlib
+          other = set((
+            "sparquic-ed25519.adb sparquic-ecdsa_p256.adb sparquic-crypto.adb "
+            "sparquic-initial_packet.adb sparquic-protected_packet.adb sparquic-tls13.adb "
+            "sparquic-qpack.adb sparquic-http3.adb quic_client_main.adb "
+            "sparquic-stream.adb sparquic-recovery.adb sparquic-hs_pool.adb "
+            "sparquic-server_state.adb sparquic-worker_pool.adb quic_server_main.adb "
+            "sparquic-connection.adb sparquic-server_engine.adb"
+          ).split())
+          all_u = []
+          for d in [pathlib.Path("src"), pathlib.Path("src/quic")]:
+              adbs = {p.stem: p.name for p in d.glob("*.adb")}
+              adss = {p.stem: p.name for p in d.glob("*.ads")}
+              for stem in sorted(set(adbs) | set(adss)):
+                  u = adbs[stem] if stem in adbs else adss[stem]
+                  if u not in other:
+                      all_u.append(u)
+          print(" ".join(all_u))
+          PY
+            )"
+          else
+            UNITS="${{ matrix.units }}"
+          fi
+
+          echo "Proving shard ${{ matrix.shard_name }}: $UNITS"
+          for u in $UNITS; do
+            echo "--- Proving unit $u ---"
+            make prove-unit PROVE_JOBS=4 UNIT="$u"
+          done
+          make prove-unit PROVE_JOBS=4 UNIT="$UNITS"
+          head -n 25 obj/gnatprove/gnatprove.out
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            {
+              echo "### SPARK Proof Summary (\`${{ matrix.shard_name }}\`)"
+              echo '```text'
+              head -n 22 obj/gnatprove/gnatprove.out
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # ===========================================================================
+  # 2. Cross-OS Build, Unit, Security & Live QUIC Smoke Matrix (Linux/Win/Mac)
+  # ===========================================================================
+  cross-os-tests:
+    name: Unit, Security & Live QUIC Smoke (${{ matrix.os_label }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os_label: Linux (Ubuntu x86_64)
+            runner: ubuntu-latest
+            is_windows: false
+          - os_label: macOS (Apple Silicon)
+            runner: macos-latest
+            is_windows: false
+          - os_label: Windows (MSYS2 UCRT64 Winsock2)
+            runner: windows-latest
+            is_windows: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux OpenSSL dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
+
+      - name: Setup Alire & GNAT 14 (Linux / macOS)
+        if: ${{ !matrix.is_windows }}
+        uses: alire-project/setup-alire@v3
+        with:
+          version: "2.1.0"
+
+      - name: Install GNAT 14 & GPRBuild via Alire (Linux / macOS)
+        if: ${{ !matrix.is_windows }}
+        run: |
+          alr --non-interactive toolchain --select gnat_native=14.2.1 gprbuild
+          GNAT_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gnat_native_*/bin/gnatmake | head -n 1)")"
+          GPR_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gprbuild_*/bin/gprbuild | head -n 1)")"
+          echo "$GNAT_DIR" >> "$GITHUB_PATH"
+          echo "$GPR_DIR" >> "$GITHUB_PATH"
+
+      - name: Run Unit, Socket, Fuzz & Live QUIC 1-RTT Smoke Suite (Linux / macOS)
+        if: ${{ !matrix.is_windows }}
+        run: |
+          make test
+          make release
+          ./bin/quic_server_main --workers 1 --dev-cert --port 4433 > srv_smoke.log 2>&1 &
+          SPID=$!
+          sleep 0.5
+          ./bin/quic_client_main --port 4433 --dev-cert --host localhost
+          kill -TERM "$SPID"
+          wait "$SPID"
+
+      - name: Setup MSYS2 UCRT64 GNAT 14 & OpenSSL 3 (Windows)
+        if: ${{ matrix.is_windows }}
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            make
+            mingw-w64-ucrt-x86_64-gcc-ada
+            mingw-w64-ucrt-x86_64-gprbuild
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-pkgconf
+
+      - name: Run Native Windows Build, Unit/Socket/Fuzz Suite & Live QUIC 1-RTT Smoke Test
+        if: ${{ matrix.is_windows }}
+        shell: msys2 {0}
+        run: |
+          make test TARGET_OS=windows OPENSSL_INC=/ucrt64/include OPENSSL_LIB=/ucrt64/lib
+          make release TARGET_OS=windows OPENSSL_INC=/ucrt64/include OPENSSL_LIB=/ucrt64/lib
+          ./bin/quic_server_main.exe --workers 1 --dev-cert --port 4433 > srv_smoke.log 2>&1 &
+          SPID=$!
+          sleep 1
+          ./bin/quic_client_main.exe --port 4433 --dev-cert --host localhost
+          kill -TERM "$SPID" 2>/dev/null || taskkill //F //PID "$SPID" >/dev/null 2>&1 || true
+
+  # ===========================================================================
+  # 3. Cross-Language Interop (quic-go + quinn), Fault Injection & Soak Gate
+  # ===========================================================================
+  interop-and-soak:
+    name: Interop, Fault Injection & Soak (${{ matrix.os_label }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os_label: Linux (epoll + SO_REUSEPORT + LD_PRELOAD RNG)
+            runner: ubuntu-latest
+          - os_label: macOS (kqueue + 4-Worker SPSC)
+            runner: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config iproute2 procps
+
+      - name: Setup Go 1.24
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: tests/interop/go_quic_client/go.sum
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Alire & GNAT 14
+        uses: alire-project/setup-alire@v3
+        with:
+          version: "2.1.0"
+
+      - name: Install GNAT 14 & GPRBuild
+        run: |
+          alr --non-interactive toolchain --select gnat_native=14.2.1 gprbuild
+          GNAT_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gnat_native_*/bin/gnatmake | head -n 1)")"
+          GPR_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gprbuild_*/bin/gprbuild | head -n 1)")"
+          echo "$GNAT_DIR" >> "$GITHUB_PATH"
+          echo "$GPR_DIR" >> "$GITHUB_PATH"
+
+      - name: Build release binaries & run full Go/Rust Interop + Security Suite
+        run: |
+          make release
+          bash tests/interop/run_interop.sh
+
+      - name: Run sustained 8-wave Memory/RSS & p50/p99 Latency Soak Validation
+        run: |
+          SOAK_WAVES=8 bash tests/interop/run_soak.sh | tee soak_report.txt
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            {
+              echo "### Sustained Soak Validation (${{ matrix.os_label }})"
+              echo '```text'
+              cat soak_report.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # ===========================================================================
+  # 4. Protocol Fuzzing Gate — Q3Fuzz (Stateful) & QUIC-Fuzz (Greybox AFLNet)
+  # ===========================================================================
+  fuzz-q3fuzz:
+    name: Fuzzing — Q3Fuzz Stateful QUIC + HTTP/3
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install tshark, Graphviz & Python venv packages
+        run: |
+          echo "wireshark-common wireshark-common/install-setuid boolean false" | sudo debconf-set-selections
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            tshark graphviz libgraphviz-dev python3-venv python3-pip python3-dev libssl-dev libffi-dev pkg-config procps
+
+      - name: Setup Alire & GNAT 14
+        uses: alire-project/setup-alire@v3
+        with:
+          version: "2.1.0"
+
+      - name: Install GNAT 14 & GPRBuild
+        run: |
+          alr --non-interactive toolchain --select gnat_native=14.2.1 gprbuild
+          GNAT_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gnat_native_*/bin/gnatmake | head -n 1)")"
+          GPR_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gprbuild_*/bin/gprbuild | head -n 1)")"
+          echo "$GNAT_DIR" >> "$GITHUB_PATH"
+          echo "$GPR_DIR" >> "$GITHUB_PATH"
+
+      - name: Run Q3Fuzz Mutation + Hypothesis Generation Campaigns
+        run: bash tests/fuzz/run_q3fuzz_ci.sh
+
+  fuzz-quicfuzz:
+    name: Fuzzing — QUIC-Fuzz Greybox (AFLNet + trace-pc + UBSan)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install QUIC-Fuzz build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential libssl-dev libgraphviz-dev libcap-dev pkg-config python3
+
+      - name: Setup Alire & GNAT 14
+        uses: alire-project/setup-alire@v3
+        with:
+          version: "2.1.0"
+
+      - name: Install GNAT 14 & GPRBuild
+        run: |
+          alr --non-interactive toolchain --select gnat_native=14.2.1 gprbuild
+          GNAT_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gnat_native_*/bin/gnatmake | head -n 1)")"
+          GPR_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gprbuild_*/bin/gprbuild | head -n 1)")"
+          echo "$GNAT_DIR" >> "$GITHUB_PATH"
+          echo "$GPR_DIR" >> "$GITHUB_PATH"
+
+      - name: Run QUIC-Fuzz Raw, Retry & Decrypt-Mutate-Reencrypt (-y) Campaigns
+        run: |
+          QF_RAW_SEC=35 QF_RETRY_SEC=25 QF_INIT_SEC=35 bash tests/fuzz/run_quicfuzz_ci.sh
+
+  # ===========================================================================
+  # 5. Head-to-Head Benchmark Gate — Sparquic vs Cloudflare quiche
+  # ===========================================================================
+  benchmark-vs-quiche:
+    name: Benchmark — Sparquic vs Cloudflare quiche (${{ matrix.os_label }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os_label: Linux
+            runner: ubuntu-latest
+          - os_label: macOS
+            runner: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install CMake & OpenSSL dependencies (for Cloudflare quiche BoringSSL)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake build-essential libssl-dev pkg-config procps
+
+      - name: Setup Go 1.24
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: tests/interop/go_quic_client/go.sum
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo build for Cloudflare quiche_bench_server
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            tests/bench/quiche_bench_server/target
+          key: cargo-quiche-${{ runner.os }}-${{ hashFiles('tests/bench/quiche_bench_server/Cargo.lock') }}
+
+      - name: Setup Alire & GNAT 14
+        uses: alire-project/setup-alire@v3
+        with:
+          version: "2.1.0"
+
+      - name: Install GNAT 14 & GPRBuild
+        run: |
+          alr --non-interactive toolchain --select gnat_native=14.2.1 gprbuild
+          GNAT_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gnat_native_*/bin/gnatmake | head -n 1)")"
+          GPR_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gprbuild_*/bin/gprbuild | head -n 1)")"
+          echo "$GNAT_DIR" >> "$GITHUB_PATH"
+          echo "$GPR_DIR" >> "$GITHUB_PATH"
+
+      - name: Build Sparquic release & run 8-workload head-to-head vs Cloudflare quiche
+        run: |
+          make release
+          python3 tests/bench/run_quiche_vs_spark_bench.py \
+            --ci \
+            --json-out "bench_${{ matrix.os_label }}.json" \
+            --markdown-out "bench_${{ matrix.os_label }}.md"
+
+      - name: Upload benchmark telemetry & winner scorecard
+        uses: actions/upload-artifact@v4
+        with:
+          name: sparquic-vs-quiche-${{ matrix.os_label }}
+          path: |
+            bench_${{ matrix.os_label }}.json
+            bench_${{ matrix.os_label }}.md

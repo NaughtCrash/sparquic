@@ -1,0 +1,11 @@
+-nosli
+-vcg
+-dpc
+-warning=../../../build/warnings.conf
+-config=../../../out/target.cfg
+-index=../../../out/proof/libsparkcrypto.idx
+-brief=fullpath
+-noreport_file
+-nolistings
+-casing=si
+-debug=i

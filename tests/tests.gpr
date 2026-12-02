@@ -1,0 +1,63 @@
+with "../third_party/sparknacl_local";
+with "../third_party/hkdf_ada_local";
+with "../third_party/hmac_ada_local";
+with "../third_party/libsparkcrypto";
+with "../third_party/sparklib_local";
+
+project Tests is
+
+   type Target_OS_Type is ("darwin", "linux", "windows");
+   Target_OS : Target_OS_Type := external ("TARGET_OS", "darwin");
+
+   C_Arch      := external ("QUIC_C_ARCH", "-O3");
+   OpenSSL_Inc := external ("OPENSSL_INC", "/opt/homebrew/opt/openssl@3/include");
+   OpenSSL_Lib := external ("OPENSSL_LIB", "/opt/homebrew/opt/openssl@3/lib");
+
+   for Languages use ("Ada", "C");
+   for Source_Dirs use ("../src", "../src/quic", "../src/c", "src");
+   for Object_Dir  use "obj";
+   for Exec_Dir    use "bin";
+
+   for Main use ("run_all_tests.adb");
+
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-gnat2022",
+         "-gnata",
+         "-gnatwa",
+         "-gnatwe",
+         "-O2",
+         "-g");
+      for Default_Switches ("C") use
+        ("-O3",
+         C_Arch,
+         "-Wall",
+         "-Wextra",
+         "-Werror",
+         "-I" & OpenSSL_Inc);
+   end Compiler;
+
+   package Linker is
+      case Target_OS is
+         when "darwin" =>
+            for Default_Switches ("Ada") use
+              ("-Wl,-stack_size,0x20000000",
+               "-L" & OpenSSL_Lib,
+               "-lcrypto");
+         when "linux" =>
+            for Default_Switches ("Ada") use
+              ("-L" & OpenSSL_Lib,
+               "-lcrypto",
+               "-lpthread");
+         when "windows" =>
+            for Default_Switches ("Ada") use
+              ("-Wl,--stack,0x20000000",
+               "-L" & OpenSSL_Lib,
+               "-lcrypto",
+               "-lws2_32",
+               "-lbcrypt",
+               "-lpthread");
+      end case;
+   end Linker;
+
+end Tests;
