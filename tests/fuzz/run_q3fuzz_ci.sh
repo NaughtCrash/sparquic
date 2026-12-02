@@ -36,7 +36,7 @@ fi
 
 # 2. Clone upstream Q3Fuzz and apply deterministic non-blocking harness patch
 git clone --depth 1 https://github.com/IsaJafarov/Q3Fuzz.git "$WORK_TMP/Q3Fuzz"
-git -C "$WORK_TMP/Q3Fuzz" apply "$ROOT_DIR/tests/fuzz/q3fuzz_compat.patch"
+git -C "$WORK_TMP/Q3Fuzz" apply --whitespace=nowarn "$ROOT_DIR/tests/fuzz/q3fuzz_compat.patch"
 mkdir -p "$HOME/hypothesis-db" "$WORK_TMP/www"
 printf '<html><body>Sparquic HTTP/3 Fuzz Target</body></html>\n' > "$WORK_TMP/www/index.html"
 

@@ -79,6 +79,13 @@
 #define QUIC_ARMV8_SHA2 1
 #endif
 
+#ifndef OPENSSL_SUPPRESS_DEPRECATED
+#define OPENSSL_SUPPRESS_DEPRECATED 1
+#endif
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+
 #include <openssl/bn.h>
 #include <openssl/core_names.h>
 #include <openssl/ec.h>
@@ -2746,7 +2753,6 @@ int quic_net_send_batch_ecn(int sock_fd, const quic_tx_desc_t *items,
     struct mmsghdr mmsgs[QUIC_MMSG_MAX];
 #ifdef UDP_SEGMENT
     uint8_t gso_cbuf[QUIC_MMSG_MAX][CMSG_SPACE(sizeof(uint16_t))];
-    int msg_pkt_counts[QUIC_MMSG_MAX];
 #endif
     int mcnt = 0;
     int idx = 0;
@@ -2810,7 +2816,6 @@ int quic_net_send_batch_ecn(int sock_fd, const quic_tx_desc_t *items,
           gso_supported = 0;
         }
       }
-      msg_pkt_counts[mcnt] = 1;
 #endif
       iovs[mcnt].iov_base = (void *)first->data;
       iovs[mcnt].iov_len = (size_t)first->len;
