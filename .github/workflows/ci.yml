@@ -169,6 +169,9 @@ jobs:
         if: ${{ !matrix.is_windows }}
         run: |
           alr --non-interactive toolchain --select 'gnat_native^14' gprbuild
+          if [ "$(uname -s)" = "Darwin" ]; then
+            rm -f "$HOME"/.local/share/alire/toolchains/gnat_native_*/lib/gcc/aarch64-apple-darwin*/*/include-fixed/stdio.h
+          fi
           GNAT_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gnat_native_*/bin/gnatmake | head -n 1)")"
           GPR_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gprbuild_*/bin/gprbuild | head -n 1)")"
           echo "$GNAT_DIR" >> "$GITHUB_PATH"
@@ -260,6 +263,9 @@ jobs:
       - name: Install GNAT 14 & GPRBuild
         run: |
           alr --non-interactive toolchain --select 'gnat_native^14' gprbuild
+          if [ "$(uname -s)" = "Darwin" ]; then
+            rm -f "$HOME"/.local/share/alire/toolchains/gnat_native_*/lib/gcc/aarch64-apple-darwin*/*/include-fixed/stdio.h
+          fi
           GNAT_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gnat_native_*/bin/gnatmake | head -n 1)")"
           GPR_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gprbuild_*/bin/gprbuild | head -n 1)")"
           echo "$GNAT_DIR" >> "$GITHUB_PATH"
@@ -322,6 +328,9 @@ jobs:
       - name: Install GNAT 14 & GPRBuild
         run: |
           alr --non-interactive toolchain --select 'gnat_native^14' gprbuild
+          if [ "$(uname -s)" = "Darwin" ]; then
+            rm -f "$HOME"/.local/share/alire/toolchains/gnat_native_*/lib/gcc/aarch64-apple-darwin*/*/include-fixed/stdio.h
+          fi
           GNAT_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gnat_native_*/bin/gnatmake | head -n 1)")"
           GPR_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gprbuild_*/bin/gprbuild | head -n 1)")"
           echo "$GNAT_DIR" >> "$GITHUB_PATH"
@@ -361,6 +370,9 @@ jobs:
       - name: Install GNAT 14 & GPRBuild
         run: |
           alr --non-interactive toolchain --select 'gnat_native^14' gprbuild
+          if [ "$(uname -s)" = "Darwin" ]; then
+            rm -f "$HOME"/.local/share/alire/toolchains/gnat_native_*/lib/gcc/aarch64-apple-darwin*/*/include-fixed/stdio.h
+          fi
           GNAT_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gnat_native_*/bin/gnatmake | head -n 1)")"
           GPR_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gprbuild_*/bin/gprbuild | head -n 1)")"
           echo "$GNAT_DIR" >> "$GITHUB_PATH"
@@ -428,6 +440,9 @@ jobs:
       - name: Install GNAT 14 & GPRBuild
         run: |
           alr --non-interactive toolchain --select 'gnat_native^14' gprbuild
+          if [ "$(uname -s)" = "Darwin" ]; then
+            rm -f "$HOME"/.local/share/alire/toolchains/gnat_native_*/lib/gcc/aarch64-apple-darwin*/*/include-fixed/stdio.h
+          fi
           GNAT_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gnat_native_*/bin/gnatmake | head -n 1)")"
           GPR_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gprbuild_*/bin/gprbuild | head -n 1)")"
           echo "$GNAT_DIR" >> "$GITHUB_PATH"

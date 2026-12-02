@@ -40,8 +40,10 @@ else
     sed -i 's|-Bstatic -Lopenssl-3.0.2/ -lcrypto -lssl|-lssl -lcrypto|g' Makefile
     sed -i 's|openssl-3.0.2/libcrypto.a openssl-3.0.2/libssl.a||g' Makefile
     sed -i 's|char  buf\[80\];|char  buf[80] = {0};|' aflnet.c
-    make clean all -j"$(nproc)" AFL_NO_X86=1 \
-      CFLAGS="-O2 -fsigned-char -funroll-loops -std=gnu11 -Dboolean=int -DTRUE=1 -DFALSE=0 -Wno-implicit-int -Wno-int-conversion -Wno-incompatible-pointer-types -Wno-implicit-function-declaration"
+    sed -i '1i #include <stdbool.h>\n#ifndef TRUE\n#define TRUE 1\n#endif\n#ifndef FALSE\n#define FALSE 0\n#endif' afl-fuzz.c
+    sed -i 's/\bboolean\b/bool/g' afl-fuzz.c
+    AFL_NO_X86=1 CFLAGS="-O2 -fsigned-char -funroll-loops -std=gnu11 -Wno-implicit-int -Wno-int-conversion -Wno-incompatible-pointer-types -Wno-implicit-function-declaration" \
+      make clean all -j"$(nproc)"
     gcc -O3 -fPIC -fsigned-char -I"$QF_DIR/aflnet" -c llvm_mode/afl-llvm-rt.o.c -o "$WORK_TMP/afl-rt1.o"
     gcc -O3 -fPIC -fsigned-char -I"$QF_DIR/aflnet" -c llvm_mode/trace_pc_extra.c -o "$WORK_TMP/afl-rt2.o"
     ld -r "$WORK_TMP/afl-rt1.o" "$WORK_TMP/afl-rt2.o" -o "$QF_DIR/aflnet/afl-trace-pc-rt.o"
