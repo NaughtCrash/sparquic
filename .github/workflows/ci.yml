@@ -151,16 +151,24 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
 
-      - name: Setup Alire & GNAT 14 (Linux / macOS)
-        if: ${{ !matrix.is_windows }}
+      - name: Setup Alire & GNAT 14 (Linux)
+        if: runner.os == 'Linux'
         uses: alire-project/setup-alire@v3
         with:
           version: "2.1.0"
 
+      - name: Setup Native arm64 Alire (macOS Apple Silicon)
+        if: runner.os == 'macOS'
+        run: |
+          curl -fsSL -o /tmp/alr-macos.zip https://github.com/alire-project/alire/releases/download/v2.1.0/alr-2.1.0-bin-aarch64-macos.zip
+          mkdir -p "$HOME/.local/alr"
+          unzip -oq /tmp/alr-macos.zip -d "$HOME/.local/alr"
+          echo "$HOME/.local/alr/bin" >> "$GITHUB_PATH"
+
       - name: Install GNAT 14 & GPRBuild via Alire (Linux / macOS)
         if: ${{ !matrix.is_windows }}
         run: |
-          alr --non-interactive toolchain --select gnat_native=14.2.1 gprbuild
+          alr --non-interactive toolchain --select gnat_native=^14 gprbuild
           GNAT_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gnat_native_*/bin/gnatmake | head -n 1)")"
           GPR_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gprbuild_*/bin/gprbuild | head -n 1)")"
           echo "$GNAT_DIR" >> "$GITHUB_PATH"
@@ -235,14 +243,23 @@ jobs:
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Setup Alire & GNAT 14
+      - name: Setup Alire & GNAT 14 (Linux)
+        if: runner.os == 'Linux'
         uses: alire-project/setup-alire@v3
         with:
           version: "2.1.0"
 
+      - name: Setup Native arm64 Alire (macOS Apple Silicon)
+        if: runner.os == 'macOS'
+        run: |
+          curl -fsSL -o /tmp/alr-macos.zip https://github.com/alire-project/alire/releases/download/v2.1.0/alr-2.1.0-bin-aarch64-macos.zip
+          mkdir -p "$HOME/.local/alr"
+          unzip -oq /tmp/alr-macos.zip -d "$HOME/.local/alr"
+          echo "$HOME/.local/alr/bin" >> "$GITHUB_PATH"
+
       - name: Install GNAT 14 & GPRBuild
         run: |
-          alr --non-interactive toolchain --select gnat_native=14.2.1 gprbuild
+          alr --non-interactive toolchain --select gnat_native=^14 gprbuild
           GNAT_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gnat_native_*/bin/gnatmake | head -n 1)")"
           GPR_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gprbuild_*/bin/gprbuild | head -n 1)")"
           echo "$GNAT_DIR" >> "$GITHUB_PATH"
@@ -276,21 +293,35 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install tshark, Graphviz & Python venv packages
+      - name: Setup Python 3.11 (for pyshark / aioquic compatibility)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install tshark & Graphviz packages
         run: |
           echo "wireshark-common wireshark-common/install-setuid boolean false" | sudo debconf-set-selections
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            tshark graphviz libgraphviz-dev python3-venv python3-pip python3-dev libssl-dev libffi-dev pkg-config procps
+            tshark graphviz libgraphviz-dev libssl-dev libffi-dev pkg-config procps
 
-      - name: Setup Alire & GNAT 14
+      - name: Setup Alire & GNAT 14 (Linux)
+        if: runner.os == 'Linux'
         uses: alire-project/setup-alire@v3
         with:
           version: "2.1.0"
 
+      - name: Setup Native arm64 Alire (macOS Apple Silicon)
+        if: runner.os == 'macOS'
+        run: |
+          curl -fsSL -o /tmp/alr-macos.zip https://github.com/alire-project/alire/releases/download/v2.1.0/alr-2.1.0-bin-aarch64-macos.zip
+          mkdir -p "$HOME/.local/alr"
+          unzip -oq /tmp/alr-macos.zip -d "$HOME/.local/alr"
+          echo "$HOME/.local/alr/bin" >> "$GITHUB_PATH"
+
       - name: Install GNAT 14 & GPRBuild
         run: |
-          alr --non-interactive toolchain --select gnat_native=14.2.1 gprbuild
+          alr --non-interactive toolchain --select gnat_native=^14 gprbuild
           GNAT_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gnat_native_*/bin/gnatmake | head -n 1)")"
           GPR_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gprbuild_*/bin/gprbuild | head -n 1)")"
           echo "$GNAT_DIR" >> "$GITHUB_PATH"
@@ -313,14 +344,23 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential libssl-dev libgraphviz-dev libcap-dev pkg-config python3
 
-      - name: Setup Alire & GNAT 14
+      - name: Setup Alire & GNAT 14 (Linux)
+        if: runner.os == 'Linux'
         uses: alire-project/setup-alire@v3
         with:
           version: "2.1.0"
 
+      - name: Setup Native arm64 Alire (macOS Apple Silicon)
+        if: runner.os == 'macOS'
+        run: |
+          curl -fsSL -o /tmp/alr-macos.zip https://github.com/alire-project/alire/releases/download/v2.1.0/alr-2.1.0-bin-aarch64-macos.zip
+          mkdir -p "$HOME/.local/alr"
+          unzip -oq /tmp/alr-macos.zip -d "$HOME/.local/alr"
+          echo "$HOME/.local/alr/bin" >> "$GITHUB_PATH"
+
       - name: Install GNAT 14 & GPRBuild
         run: |
-          alr --non-interactive toolchain --select gnat_native=14.2.1 gprbuild
+          alr --non-interactive toolchain --select gnat_native=^14 gprbuild
           GNAT_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gnat_native_*/bin/gnatmake | head -n 1)")"
           GPR_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gprbuild_*/bin/gprbuild | head -n 1)")"
           echo "$GNAT_DIR" >> "$GITHUB_PATH"
@@ -371,14 +411,23 @@ jobs:
             tests/bench/quiche_bench_server/target
           key: cargo-quiche-${{ runner.os }}-${{ hashFiles('tests/bench/quiche_bench_server/Cargo.lock') }}
 
-      - name: Setup Alire & GNAT 14
+      - name: Setup Alire & GNAT 14 (Linux)
+        if: runner.os == 'Linux'
         uses: alire-project/setup-alire@v3
         with:
           version: "2.1.0"
 
+      - name: Setup Native arm64 Alire (macOS Apple Silicon)
+        if: runner.os == 'macOS'
+        run: |
+          curl -fsSL -o /tmp/alr-macos.zip https://github.com/alire-project/alire/releases/download/v2.1.0/alr-2.1.0-bin-aarch64-macos.zip
+          mkdir -p "$HOME/.local/alr"
+          unzip -oq /tmp/alr-macos.zip -d "$HOME/.local/alr"
+          echo "$HOME/.local/alr/bin" >> "$GITHUB_PATH"
+
       - name: Install GNAT 14 & GPRBuild
         run: |
-          alr --non-interactive toolchain --select gnat_native=14.2.1 gprbuild
+          alr --non-interactive toolchain --select gnat_native=^14 gprbuild
           GNAT_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gnat_native_*/bin/gnatmake | head -n 1)")"
           GPR_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gprbuild_*/bin/gprbuild | head -n 1)")"
           echo "$GNAT_DIR" >> "$GITHUB_PATH"

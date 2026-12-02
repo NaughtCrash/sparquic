@@ -1087,6 +1087,8 @@ package body Sparquic.Connection is
             Server_HS_Hash   => Srv_HS_Hash,
             Client_App_Keys  => Conn.App_Client_Keys,
             Server_App_Keys  => Conn.App_Server_Keys);
+         Derive_Next_App_Keys (Conn.App_Client_Keys, Conn.App_Client_Next_Keys);
+         Derive_Next_App_Keys (Conn.App_Server_Keys, Conn.App_Server_Next_Keys);
 
          --  9. Build protected Server Initial packet (CRYPTO(ServerHello) + ACK(client PN))
          Encode_Crypto (0, SH_Buf (1 .. SH_Len), Init_Frames, 1, W1, St);
@@ -1622,6 +1624,8 @@ package body Sparquic.Connection is
          Server_HS_Hash   => Hash (HS.Transcript (1 .. HS.Transcript_Len)),
          Client_App_Keys  => Conn.App_Client_Keys,
          Server_App_Keys  => Conn.App_Server_Keys);
+      Derive_Next_App_Keys (Conn.App_Client_Keys, Conn.App_Client_Next_Keys);
+      Derive_Next_App_Keys (Conn.App_Server_Keys, Conn.App_Server_Next_Keys);
 
       --  5. Build Client [Empty Certificate if requested ||] Finished inside Client Handshake
       if CR_Total > 0 then

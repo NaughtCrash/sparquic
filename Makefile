@@ -19,7 +19,8 @@ else
   TARGET_OS ?= linux
 endif
 
-ifneq ($(filter arm64 aarch64,$(UNAME_M)),)
+CC_MACHINE := $(shell $(GNAT_BIN)gcc -dumpmachine 2>/dev/null)
+ifneq ($(filter arm64% aarch64%,$(if $(CC_MACHINE),$(CC_MACHINE),$(UNAME_M))),)
   QUIC_C_ARCH ?= -march=armv8-a+crypto
 else
   QUIC_C_ARCH ?= -O3
