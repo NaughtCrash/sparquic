@@ -68,7 +68,7 @@ prove:
 	if mkdir -p "$(WHY3_CACHE_DIR)" 2>/dev/null && [ -w "$(WHY3_CACHE_DIR)" ]; then \
 	  CACHE_ARG="--memcached-server=file:$(WHY3_CACHE_DIR)"; \
 	fi; \
-	for u in sparquic-tls13.adb sparquic-qpack.adb sparquic-http3.adb sparquic-connection.adb sparquic-server_engine.adb; do \
+	for u in sparquic-tls13.adb sparquic-qpack.adb sparquic-http3.adb sparquic-connection.adb sparquic-server_engine.adb sparquic-worker_pool.adb quic_server_main.adb; do \
 	  stem="$${u%.*}"; \
 	  if [ ! -f "obj/gnatprove/$$stem.spark" ]; then \
 	    $(GNATPROVE) -P sparquic.gpr $(GPR_EXT) $(PROVE_FLAGS) $$CACHE_ARG -u "$$u" || exit $$?; \

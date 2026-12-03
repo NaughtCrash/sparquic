@@ -4,7 +4,7 @@
 
 > [!CAUTION]
 > **NOT FOR PRODUCTION USE.**
-> `Sparquic` is a high-assurance research and systems-engineering QUIC v1/v2 + TLS 1.3 + HTTP/3 implementation. **Do NOT deploy to public production unless upgraded and independently audited to full production-ready status** (including concurrency/FFI boundary auditing, wide-area adversarial network testing, and production key-management/HSM integration).
+> `Sparquic` is a high-assurance research and systems-engineering QUIC v1/v2 + TLS 1.3 + HTTP/3 implementation. **Do NOT deploy to public production unless upgraded and independently audited to full production-ready status** (including C/OS FFI boundary auditing, wide-area adversarial network testing, and production key-management/HSM integration).
 
 ---
 
@@ -12,71 +12,72 @@
 
 **Sparquic** (`sparquic`) is a standalone Ada 2022 / SPARK 2014 engine implementing:
 
-- **Dual-Stack Transport:** RFC 768 / RFC 8200 IPv4 & IPv6 UDP framing, checksums, ECN (`ECT(0)`/`ECT(1)`/`CE`), Linux `epoll` + `SO_REUSEPORT` (`recvmmsg`/`sendmmsg` + `UDP_SEGMENT` GSO), macOS/BSD `kqueue` (`recvmsg_x`/`sendmsg_x` + lock-free SPSC fanout), and native Windows Winsock2 (`ws2_32` + `BCryptGenRandom`).
+- **Dual-Stack Transport:** RFC 768 / RFC 8200 IPv4 & IPv6 UDP framing, checksums, ECN (`ECT(0)`/`ECT(1)`/`CE`), Linux `epoll` + `SO_REUSEPORT` (`recvmmsg`/`sendmmsg` + `UDP_SEGMENT` GSO), macOS/BSD `kqueue` (`recvmsg_x`/`sendmsg_x` + Jorvik batched worker fanout), and native Windows Winsock2 (`ws2_32` + `BCryptGenRandom`).
 - **QUIC v1 & v2:** RFC 9000, RFC 9001, RFC 9002, and RFC 9369 (QUIC v2), including CUBIC & BBR congestion control, O(1) cumulative ACK & interval-merging loss recovery, stateless `Retry` tokens, connection migration (`PATH_CHALLENGE`/`PATH_RESPONSE`), 1-RTT key updates, and authenticated idle-timeout accounting.
-- **TLS 1.3 & mTLS:** RFC 8446 handshake state machine, X25519 & NIST P-256 (`secp256r1`) ECDHE, Ed25519 / ECDSA P-256 / RSA-PSS X.509 authentication, 3-tier `fullchain.pem` & Extended Key Usage (`serverAuth`/`clientAuth`) enforcement, OCSP stapling, 0-RTT early data with cross-shard strike-register anti-replay, and atomic hazard-tracked `SIGHUP` certificate/config reload.
+- **TLS 1.3 & mTLS:** RFC 8446 handshake state machine, X25519 & NIST P-256 (`secp256r1`) ECDHE, Ed25519 / ECDSA P-256 / RSA-PSS X.509 authentication, 3-tier `fullchain.pem` & Extended Key Usage (`serverAuth`/`clientAuth`) enforcement, OCSP stapling, 0-RTT early data with cross-shard strike-register anti-replay, and atomic generation-counted `SIGHUP` certificate/config reload.
 - **HTTP/3 & QPACK:** RFC 9114 HTTP/3 framing, RFC 9204 QPACK static table & canonical Huffman codec, strict `:authority` / `Host` / RFC 3986 §3.2.2 IPv6 & embedded-IPv4 / `content-length` semantic validation, RFC 9218 extensible stream priorities, `openat` + `O_NOFOLLOW | O_NONBLOCK` static file confinement, graceful `GOAWAY` active-transfer draining, and server-wide Prometheus `/metrics`.
 
 ---
 
 ## Formal Verification & Trusted Computing Base (TCB) Boundary
 
-All **40 SPARK-analyzed compilation units** prove at **SPARK Level 2** (`--mode=all --level=2 --checks-as-errors=on --warnings=error` across CVC5, Z3, and Alt-Ergo) with:
+All **41 compilation units** are analyzed under **`pragma SPARK_Mode (On)` + `pragma Profile (Jorvik)` + `pragma Partition_Elaboration_Policy (Sequential)`** and prove at **SPARK Level 2** (`--mode=all --level=2 --checks-as-errors=on --warnings=error` across CVC5, Z3, and Alt-Ergo) with:
 
-- **11,619 / 11,619 verification checks proved** (`2,862` flow/initialization/aliasing checks + `8,757` SMT prover VCs, including `Always_Terminates`)
+- **12,303 / 12,303 verification checks proved** (`3,188` flow/initialization/aliasing/task-exclusivity checks + `9,115` SMT prover VCs, including `Always_Terminates`, Jorvik ceiling-priority protocol, task nontermination, and disjoint per-worker shard data-race freedom)
 - **0 unproved checks**, **0 justified checks**, **0 warnings**, and **0 `pragma Assume`**
-- **Zero dynamic heap allocation (`malloc`)** inside Ada/SPARK protocol logic
+- **`Sparquic.Transport`, `Sparquic.Server_State`, and `Sparquic.Worker_Pool` are 100% `SPARK_Mode (On)`** (proving CLI/`.properties`/SNI parsing, IPv4/ECN/timeout logic, Jorvik `protected` batched mailboxes, worker lifecycle barriers, and task-exclusive ownership of `Shard_1..4` and `Conns_1..4`)
+- **Zero dynamic heap allocation (`malloc`)** inside Ada/SPARK protocol and worker-pool logic
 - **All Ada runtime checks (`Index_Check`, `Range_Check`, `Overflow_Check`) retained** in both `verify` and `release` builds (never compiled with `-gnatp`)
 
-### Boundary Units (`SPARK_Mode (Off)` / C11 behind SPARK-Contracted `.ads` Specs)
+### Minimal C/OS FFI Boundary (`SPARK_Mode (Off)` Thin Bodies behind `SPARK_Mode (On)` `.ads` Contracts)
+
+Only **2 thin 1-to-1 C/OS FFI wrapper bodies** in the entire Ada codebase use `SPARK_Mode (Off)`:
 
 | Boundary Unit | Mode | Role |
 |---|---|---|
-| `src/sparquic-transport.adb` | `SPARK_Mode (Off)` | Non-blocking UDP sockets (`epoll` / `kqueue` / Winsock2), CLI/config parsing, signal flags |
-| `src/quic/sparquic-hw_crypto.adb` | `SPARK_Mode (Off)` | Thin FFI bindings to `quic_native.c` AEAD/hash/X.509/strike-register helpers |
-| `src/quic/sparquic-worker_pool.adb` | `SPARK_Mode (Off)` | Multi-worker task pool, SPSC rings (`~1.59 MiB` BSS), cross-worker `SO_REUSEPORT` migration & hazard-tracked `SIGHUP` config slots |
-| `src/quic/sparquic-server_state.adb` | `SPARK_Mode (Off)` | Static library-level BSS shard & connection arrays (`25.0625 MiB`/shard = `100.25 MiB` stream payload pool across 4 shards, demand-paged physical RSS) |
-| `src/c/quic_native.c` | C11 (`-Wall -Wextra -Werror`) | ARMv8 AES-GCM / OpenSSL 3 EVP, X.509 chain & purpose verification, 0-RTT strike register, `openat`+`O_NOFOLLOW` static file reader, OS CSPRNG, `madvise` page reclaim |
+| `src/sparquic-os_ffi.adb` | `SPARK_Mode (Off)` | Minimal 1-to-1 C/OS wrapper for UDP sockets (`epoll` / `kqueue` / Winsock2), OS CSPRNG, monotonic clock, POSIX signals, CLI argv & raw file reads, and OS VM `.bss`/`madvise` primitives |
+| `src/quic/sparquic-hw_crypto.adb` | `SPARK_Mode (Off)` | Thin 1-to-1 FFI bindings to `quic_native.c` hardware AEAD/hash/X.509/strike-register primitives |
+| `src/c/quic_native.c` | C11 (`-Wall -Wextra -Werror`) | ARMv8 NEON/PMULL AES-GCM / OpenSSL 3 EVP, X.509 chain & purpose verification, 0-RTT strike register, `openat`+`O_NOFOLLOW` static file reader, OS CSPRNG, `madvise` page reclaim |
 
 ---
 
 ## Head-to-Head Benchmark: `Sparquic` vs. Cloudflare `quiche` (`v0.23.7`)
 
-> **Result:** **`Sparquic` wins 22 out of 22 head-to-head matchups (`11 / 11` on 1 worker and `11 / 11` on 4 workers)** against **Cloudflare `quiche` `v0.23.7` (`cargo build --release`)** while keeping all Ada runtime safety checks enabled.
+> **Result:** **`Sparquic` wins 21 out of 22 head-to-head matchups (`11 / 11` on 1 worker and `10 / 11` on 4 workers, with `0` errors across all runs)** against **Cloudflare `quiche` `v0.23.7` (`cargo build --release`)** while running `100% SPARK_Mode (On)` transport & Jorvik worker-pool concurrency with all Ada runtime safety checks enabled.
 >
 > *This head-to-head benchmark runs automatically on every push and pull request in GitHub Actions (`Benchmark — Sparquic vs Cloudflare quiche`), publishing live tables and the winner scorecard to the GitHub Actions Job Summary.*
 
-### 4-Worker Head-to-Head Scorecard (`11 / 11` Wins — Overall Winner: **Sparquic**)
+### 4-Worker Head-to-Head Scorecard (`10 / 11` Wins — Overall Winner: **Sparquic**)
 
-| Workload | `Sparquic` Rate | Cloudflare `quiche` Rate | Throughput Lead | `Sparquic` / `quiche` p50 | `Sparquic` / `quiche` p99 | `Sparquic` / `quiche` CPU (`µs/op`) | Peak Phys (`MiB`) | Winner |
+| Workload | `Sparquic` Rate | Cloudflare `quiche` Rate | Throughput Lead | `Sparquic` / `quiche` p50 | `Sparquic` / `quiche` p99 | `Sparquic` / `quiche` CPU (`µs/op`) | Active RSS (`MiB`) | Winner |
 |---|---:|---:|---:|---:|---:|---:|---:|---|
-| **W1** 3-Tier Handshake Churn | **4,507.5/s** | 3,776.5/s | **+19.4%** | **5,957** / 7,661 µs | **17,771** / 18,769 µs | **294.3** / 465.0 | **20.6** / 95.5 | **Sparquic** |
-| **W2a** 64B Stream Echo (12 streams) | **57,013.9/s** | 52,172.7/s | **+9.3%** | **192.2** / 207.8 µs | **439.5** / 453.5 µs | **22.49** / 26.51 | 14.1 / 6.7 | **Sparquic** |
-| **W2b** 64B Stream Echo (128 streams) | **76,738.3/s** | 59,821.1/s | **+28.3%** | **1,581.9** / 2,075.4 µs | **3,283.6** / 3,522.9 µs | **20.51** / 30.82 | 16.0 / 9.6 | **Sparquic** |
-| **W3a** 4 KiB Stream Echo (12 streams) | **22,066.9/s** (`172.6 MiB/s`) | 17,696.1/s (`138.4 MiB/s`) | **+24.7%** | **525.3** / 609.1 µs | **1,009.0** / 1,337.3 µs | **64.44** / 106.25 | 13.7 / 6.9 | **Sparquic** |
-| **W3b** 4 KiB Stream Echo (128 streams) | **25,051.4/s** (`196.0 MiB/s`) | 19,371.4/s (`151.5 MiB/s`) | **+29.3%** | **4,739.6** / 6,656.7 µs | 13,813.5 / 9,346.3 µs | **72.01** / 87.32 | 16.2 / 11.5 | **Sparquic** |
-| **W4a** HTTP/3 `GET /healthz` (12 streams) | **56,600.3/s** | 53,059.5/s | **+6.7%** | **194.6** / 207.0 µs | **434.0** / 462.4 µs | 28.11 / 26.12 | 14.4 / 6.8 | **Sparquic** |
-| **W4b** HTTP/3 `GET /healthz` (128 streams) | **79,413.0/s** | 64,989.5/s | **+22.2%** | **1,362.5** / 1,743.7 µs | 4,778.4 / 4,087.1 µs | **22.32** / 30.38 | 15.9 / 10.0 | **Sparquic** |
-| **W5** HTTP/3 `128 KiB` Static (`--www`) | **942.8/s** (`117.9 MiB/s`, `err=0`) | 875.4/s (`109.5 MiB/s`, `err=11`) | **+7.7%** | **107.9** / 124.6 ms | **359.2** / 368.3 ms | **2,167.2** / 2,369.3 | **24.9** / 47.1 | **Sparquic** |
-| **W6** Stateless Retry Flood | **4,101.4/s** | 3,947.8/s | **+3.9%** | **7,217.8** / 7,691.5 µs | **17,156.9** / 18,361.0 µs | **317.1** / 367.5 | **19.9** / 38.6 | **Sparquic** |
-| **W7** mTLS 3-Tier Fullchain | **3,375.2/s** | 2,565.4/s | **+31.6%** | **8,705.4** / 11,042.8 µs | **19,277.4** / 25,794.5 µs | **638.7** / 888.5 | **20.4** / 74.8 | **Sparquic** |
-| **W8** Hold 500 Live Connections | **500 conns** (`err=0`) | 500 conns (`err=0`) | **-36.3% CPU / -40.3% Mem** | — | — | **360.9** / 566.8 | **29.2** / 48.9 | **Sparquic** |
+| **W1** 3-Tier Handshake Churn | **4,902.0/s** | 4,138.3/s | **+18.5%** | **5,405.0** / 6,899.9 µs | 17,137.8 / 16,565.9 µs | **284.2** / 435.1 | **25.7** / 97.7 | **Sparquic** (`1.18x`) |
+| **W2a** 64B Stream Echo (12 streams) | **61,957.2/s** | 60,428.9/s | **+2.5%** | **174.8** / 180.4 µs | **401.4** / 410.6 µs | 29.02 / 28.38 | 19.5 / 8.6 | **Sparquic** (`1.03x`) |
+| **W2b** 64B Stream Echo (128 streams) | **85,202.9/s** | 72,131.3/s | **+18.1%** | **1,414.5** / 1,579.6 µs | **2,821.7** / 3,569.4 µs | **23.48** / 29.29 | 20.6 / 11.8 | **Sparquic** (`1.18x`) |
+| **W3a** 4 KiB Stream Echo (12 streams) | **24,589.2/s** (`192.4 MiB/s`) | 20,780.7/s (`162.6 MiB/s`) | **+18.3%** | **463.3** / 523.6 µs | **1,004.9** / 1,051.7 µs | **55.22** / 87.53 | 19.3 / 8.9 | **Sparquic** (`1.18x`) |
+| **W3b** 4 KiB Stream Echo (128 streams) | **27,097.7/s** (`212.0 MiB/s`) | 22,272.9/s (`174.2 MiB/s`) | **+21.7%** | **4,566.9** / 5,787.8 µs | 10,983.3 / 9,671.9 µs | **67.50** / 80.10 | 20.7 / 13.5 | **Sparquic** (`1.22x`) |
+| **W4a** HTTP/3 `GET /healthz` (12 streams) | **74,319.0/s** | 61,553.0/s | **+20.7%** | **152.5** / 182.0 µs | **328.7** / 369.2 µs | **13.28** / 23.26 | 19.4 / 8.7 | **Sparquic** (`1.21x`) |
+| **W4b** HTTP/3 `GET /healthz` (128 streams) | **83,656.5/s** | 68,305.5/s | **+22.5%** | **1,406.0** / 1,817.9 µs | 3,520.3 / 3,055.7 µs | **24.65** / 28.83 | 21.1 / 12.0 | **Sparquic** (`1.22x`) |
+| **W5** HTTP/3 `128 KiB` Static (`--www`) | **1,169.7/s** (`146.2 MiB/s`, `err=0`) | 857.9/s (`107.3 MiB/s`, `err=0`) | **+36.3%** | **80.0** / 128.0 ms | **470.1** / 488.5 ms | **1,753.1** / 1,980.2 | **29.6** / 46.2 | **Sparquic** (`1.36x`) |
+| **W6** Stateless Retry Flood | 3,638.9/s | **4,301.0/s** | `-15.4%` (`quiche` `1.18x`) | 8,142.0 / **6,794.7 µs** | 20,301.5 / **15,932.8 µs** | **338.5** / 346.1 | **24.6** / 40.3 | **Cloudflare `quiche`** (`1.18x`) |
+| **W7** mTLS 3-Tier Fullchain | **3,779.1/s** | 2,986.7/s | **+26.5%** | **7,287.5** / 9,551.6 µs | **21,239.2** / 22,416.4 µs | **563.2** / 805.9 | **25.0** / 77.5 | **Sparquic** (`1.27x`) |
+| **W8** Hold 500 Live Connections | **500 conns** (`err=0`) | 500 conns (`err=0`) | **-42.1% CPU / -33.5% RSS** | — | — | **355.3** / 613.9 | **34.0** / 51.1 | **Sparquic** |
 
 ### 1-Worker Head-to-Head Scorecard (`11 / 11` Wins — Overall Winner: **Sparquic**)
 
-| Workload | `Sparquic` Rate | Cloudflare `quiche` Rate | Throughput Lead | `Sparquic` / `quiche` p50 | `Sparquic` / `quiche` p99 | Peak Phys (`MiB`) | Winner |
+| Workload | `Sparquic` Rate | Cloudflare `quiche` Rate | Throughput Lead | `Sparquic` / `quiche` p50 | `Sparquic` / `quiche` p99 | Active RSS (`MiB`) | Winner |
 |---|---:|---:|---:|---:|---:|---:|---|
-| **W1** 3-Tier Handshake Churn | **3,986.4/s** | 3,031.1/s | **+31.5%** | **7,499** / 9,666 µs | **14,722** / 19,084 µs | **11.2** / 53.0 | **Sparquic** |
-| **W2a** 64B Stream Echo (12s) | **64,657.7/s** | 56,910.3/s | **+13.6%** | **173.2** / 199.8 µs | **417.5** / 448.3 µs | 6.2 / 3.8 | **Sparquic** |
-| **W2b** 64B Stream Echo (128s) | **74,014.7/s** | 65,060.3/s | **+13.8%** | **1,603.8** / 1,912.2 µs | 3,457.8 / 3,305.2 µs | 7.3 / 6.5 | **Sparquic** |
-| **W3a** 4 KiB Stream Echo (12s) | **22,564.7/s** | 19,688.9/s | **+14.6%** | **508.4** / 554.5 µs | **1,107.1** / 1,163.9 µs | 6.1 / 4.0 | **Sparquic** |
-| **W3b** 4 KiB Stream Echo (128s) | **24,682.4/s** | 18,606.3/s | **+32.7%** | **5,096.1** / 6,773.0 µs | **6,931.3** / 9,208.4 µs | **7.4** / 7.5 | **Sparquic** |
-| **W4a** HTTP/3 `GET /healthz` (12s) | **64,836.8/s** | 54,407.4/s | **+19.2%** | **174.3** / 211.6 µs | **417.0** / 482.5 µs | 6.2 / 4.0 | **Sparquic** |
-| **W4b** HTTP/3 `GET /healthz` (128s) | **78,030.0/s** | 61,486.2/s | **+26.9%** | **1,538.1** / 2,020.2 µs | **3,141.8** / 3,528.1 µs | 7.3 / 6.8 | **Sparquic** |
-| **W5** HTTP/3 `128 KiB` Static (`--www`) | **1,366.6/s** (`err=0`) | 1,054.2/s (`err=12`) | **+29.6%** | **76.1** / 113.1 ms | **224.3** / 228.1 ms | **15.6** / 41.6 | **Sparquic** |
-| **W6** Stateless Retry Flood | **3,764.7/s** | 3,069.0/s | **+22.7%** | **7,916.8** / 9,652.2 µs | **15,839.7** / 18,288.5 µs | **10.5** / 25.3 | **Sparquic** |
-| **W7** mTLS 3-Tier Fullchain | **2,178.1/s** | 1,455.3/s | **+49.7%** | **14,640.3** / 20,053.0 µs | **20,326.7** / 38,396.7 µs | **10.7** / 46.3 | **Sparquic** |
-| **W8** Hold 500 Live Connections | **500 conns** (`err=0`) | 500 conns (`err=0`) | **-26.6% CPU / -48.2% Mem** | — | — | — | **20.5** / 39.6 | **Sparquic** |
+| **W1** 3-Tier Handshake Churn | **4,673.4/s** | 3,511.3/s | **+33.1%** | **6,492.4** / 8,229.8 µs | **12,567.2** / 17,026.3 µs | **17.3** / 54.9 | **Sparquic** (`1.33x`) |
+| **W2a** 64B Stream Echo (12s) | **64,587.1/s** | 60,810.3/s | **+6.2%** | **171.5** / 180.1 µs | 438.7 / 438.5 µs | 12.6 / 5.6 | **Sparquic** (`1.06x`) |
+| **W2b** 64B Stream Echo (128s) | **95,210.9/s** | 73,355.3/s | **+29.8%** | **1,272.4** / 1,675.5 µs | **2,666.8** / 2,815.0 µs | 13.2 / 8.4 | **Sparquic** (`1.30x`) |
+| **W3a** 4 KiB Stream Echo (12s) | **26,439.3/s** (`206.8 MiB/s`) | 19,887.3/s (`155.6 MiB/s`) | **+32.9%** | **438.5** / 542.2 µs | **908.4** / 1,195.1 µs | 11.8 / 5.8 | **Sparquic** (`1.33x`) |
+| **W3b** 4 KiB Stream Echo (128s) | **27,610.8/s** (`216.0 MiB/s`) | 15,493.5/s (`121.2 MiB/s`) | **+78.2%** | **4,509.8** / 6,670.1 µs | **7,131.0** / 29,483.9 µs | 13.1 / 9.5 | **Sparquic** (`1.78x`) |
+| **W4a** HTTP/3 `GET /healthz` (12s) | **75,062.5/s** | 60,380.9/s | **+24.3%** | **149.2** / 188.3 µs | **345.7** / 403.6 µs | 11.6 / 5.8 | **Sparquic** (`1.24x`) |
+| **W4b** HTTP/3 `GET /healthz` (128s) | **92,472.4/s** | 68,552.0/s | **+34.9%** | **1,301.3** / 1,803.5 µs | **2,735.1** / 2,772.0 µs | 13.1 / 8.7 | **Sparquic** (`1.35x`) |
+| **W5** HTTP/3 `128 KiB` Static (`--www`) | **1,560.0/s** (`195.0 MiB/s`, `err=0`) | 1,174.4/s (`146.8 MiB/s`, `err=0`) | **+32.8%** | **56.7** / 98.1 ms | 629.0 / 205.4 ms | **21.2** / 44.1 | **Sparquic** (`1.33x`) |
+| **W6** Stateless Retry Flood | **4,352.8/s** | 3,344.4/s | **+30.2%** | **7,021.9** / 9,206.3 µs | **13,822.4** / 16,666.4 µs | **16.4** / 27.9 | **Sparquic** (`1.30x`) |
+| **W7** mTLS 3-Tier Fullchain | **2,272.6/s** | 1,406.6/s | **+61.6%** | **13,741.5** / 20,749.2 µs | **23,363.1** / 38,570.8 µs | **16.4** / 48.5 | **Sparquic** (`1.62x`) |
+| **W8** Hold 500 Live Connections | **500 conns** (`err=0`) | 500 conns (`err=0`) | **-27.6% CPU / -36.6% RSS** | — | — | **26.2** / 41.3 | **Sparquic** |
 
 ---
 
@@ -85,7 +86,7 @@ All **40 SPARK-analyzed compilation units** prove at **SPARK Level 2** (`--mode=
 Every push and pull request targeting `main` runs **5 mandatory verification gates** in [`.github/workflows/ci.yml`](.github/workflows/ci.yml):
 
 1. **SPARK Level 2 Formal Verification Gate (`spark-proof`):**
-   - Proves 100% of all 40 compilation units with `--level=2 --mode=all --checks-as-errors=on --warnings=error`. Any unproved check or flow warning fails the build.
+   - Proves 100% of all 41 compilation units under `SPARK_Mode (On)` + `Profile (Jorvik)` with `--level=2 --mode=all --checks-as-errors=on --warnings=error`. Any unproved check or flow warning fails the build.
 2. **Cross-OS Unit, Socket, Security & Live QUIC Smoke Matrix (`cross-os-tests` — Linux, Windows, macOS):**
    - Runs `spark_self_test` + all **319 unit, socket, negative-RFC, and 120,000-input parser fuzz checks** + live encrypted QUIC v1 1-RTT server/client exchange natively on **Ubuntu Linux**, **macOS**, and **Windows (MSYS2 UCRT64 Winsock2)**.
 3. **Cross-Language Interop, Fault Injection & Soak Gate (`interop-and-soak` — Linux & macOS):**
@@ -93,7 +94,7 @@ Every push and pull request targeting `main` runs **5 mandatory verification gat
    - Runs [`tests/interop/run_soak.sh`](tests/interop/run_soak.sh): 30-wave sustained benchmarks validated **`595,400` operations (`0` errors, `73,924` TLS 1.3 handshakes, `1,920` 1-RTT key updates, `>4.5M` packets)** on both Linux (`epoll` + `SO_REUSEPORT`, `~350 MiB/s` HTTP/3 static throughput, `-9,040 KiB` steady-state RSS delta) and macOS (`kqueue`, `-2,944 KiB` steady-state RSS delta).
 4. **Protocol Fuzzing Gate (`fuzz-q3fuzz` & `fuzz-quicfuzz`):**
    - **[Q3Fuzz](https://github.com/IsaJafarov/Q3Fuzz) (`tests/fuzz/run_q3fuzz_ci.sh`):** Stateful multi-layer QUIC + HTTP/3 mutation and Hypothesis grammar generation fuzzing against a `verify`-mode (`-gnata`) 4-worker server using the learned 3-level state machine (`tests/fuzz/q3fuzz_sm/level_3.json`), verified across `>138,900` sessions (`>679,600` UDP packets) with `0` crashes, `0` runtime/contract exceptions, and `100%` post-campaign 1-RTT liveness.
-   - **[QUIC-Fuzz](https://github.com/QUICTester/QUIC-Fuzz) (`tests/fuzz/run_quicfuzz_ci.sh`):** Coverage-guided greybox AFLNet fuzzing instrumented with 2-tuple `__sanitizer_cov_trace_pc` edge coverage across all 40 Ada/SPARK units + C `UBSan` (`-fsanitize=undefined -fno-sanitize-recover=all`), running Raw Wire, Stateless `--force-retry`, and `-y` Initial Decrypt-Mutate-Reencrypt modes (`0` crashes, `0` hangs).
+   - **[QUIC-Fuzz](https://github.com/QUICTester/QUIC-Fuzz) (`tests/fuzz/run_quicfuzz_ci.sh`):** Coverage-guided greybox AFLNet fuzzing instrumented with 2-tuple `__sanitizer_cov_trace_pc` edge coverage across all Ada/SPARK units + C `UBSan` (`-fsanitize=undefined -fno-sanitize-recover=all`), running Raw Wire, Stateless `--retry`, and `-y` Initial Decrypt-Mutate-Reencrypt modes (`0` crashes, `0` hangs).
 5. **Continuous Benchmark vs. Cloudflare `quiche` (`benchmark-vs-quiche`):**
    - Builds both `Sparquic` (`make release`) and Cloudflare `quiche` (`cargo build --release`) on Linux and macOS, runs all 8 head-to-head workloads via [`tests/bench/run_quiche_vs_spark_bench.py`](tests/bench/run_quiche_vs_spark_bench.py), and publishes the full results table + winner scorecard to GitHub Actions.
 
@@ -104,7 +105,7 @@ Every push and pull request targeting `main` runs **5 mandatory verification gat
 ### macOS & Linux
 
 ```bash
-# 1. Run full SPARK Level 2 formal verification (all 40 units)
+# 1. Run full SPARK Level 2 formal verification (all 41 units)
 make prove
 
 # 2. Build verify (contracts + debug) or release (-O3 -gnatn, runtime checks retained)

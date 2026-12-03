@@ -2,7 +2,7 @@ pragma SPARK_Mode (On);
 
 with Sparquic.Types;            use Sparquic.Types;
 with Sparquic.Connection;       use Sparquic.Connection;
-with Sparquic.Transport;        use Sparquic.Transport;
+with Sparquic.OS_FFI;           use Sparquic.OS_FFI;
 with Sparquic.App_Config;       use Sparquic.App_Config;
 with Sparquic.Initial_Packet;   use Sparquic.Initial_Packet;
 with Sparquic.Protected_Packet; use Sparquic.Protected_Packet;

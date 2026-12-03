@@ -2,6 +2,7 @@ pragma SPARK_Mode (On);
 
 with Ada.Text_IO;
 with Sparquic.Types;         use Sparquic.Types;
+with Sparquic.OS_FFI;        use Sparquic.OS_FFI;
 with Sparquic.Transport;     use Sparquic.Transport;
 with Sparquic.App_Config;    use Sparquic.App_Config;
 with Sparquic.Connection;    use Sparquic.Connection;
@@ -150,10 +151,11 @@ procedure QUIC_Server_Main is
    end Drain_Single_Shard;
 
    procedure Run_Single_Worker
-     (S     : out Shard_State;
+     (S     : in out Shard_State;
       Conns : in out Conn_Array)
    with
-     Pre => Is_Valid_Server_Config (Shared_Cfg.App_Cfg)
+     Pre => Is_Valid_Shard (S)
+       and then Is_Valid_Server_Config (Shared_Cfg.App_Cfg)
        and then Shared_Cfg.TLS_Cfg.Cert_Len in 1 .. App_Max_Cert_Size
    is
       Local_Cfg    : Server_Shared_Config := Shared_Cfg;
@@ -164,7 +166,6 @@ procedure QUIC_Server_Main is
       Shutdown_Req : Boolean := False;
       Rx_Batch     : RX_Batch_Array := [others => Empty_RX_Batch_Item];
    begin
-      Init_Shard (S, 1, 1);
       while not Shutdown_Req loop
          pragma Loop_Invariant
            (Is_Valid_Server_Config (Local_Cfg.App_Cfg)
@@ -233,6 +234,7 @@ procedure QUIC_Server_Main is
    end Run_Single_Worker;
 
 begin
+   Init_Worker_Shard (Shard_1, Conns_1, 1, 1);
    Install_Signal_Handlers;
    CLI_Bind_Config (Bind_Addr, Bind_Port);
    declare
@@ -252,6 +254,7 @@ begin
       if Cfg_Loaded and then not Cfg_Ok then
          Ada.Text_IO.Put_Line ("Failed to load --config .properties file");
          Set_Process_Failure;
+         OS_Exit (1);
          return;
       end if;
       if Cfg_Loaded and then Has_Cfg_Bind and then not CLI_Has_Bind then
@@ -266,6 +269,7 @@ begin
    if not Init_Ok then
       Ada.Text_IO.Put_Line ("Failed to initialize QUIC server TLS credentials/secrets (pass --cert/--key or --dev-cert)");
       Set_Process_Failure;
+      OS_Exit (1);
       return;
    end if;
 
@@ -277,6 +281,7 @@ begin
    if Status /= Ok then
       Ada.Text_IO.Put_Line ("Failed to bind QUIC server socket");
       Set_Process_Failure;
+      OS_Exit (1);
       return;
    end if;
 
@@ -295,11 +300,13 @@ begin
    end if;
 
    if Num_Workers > 1 then
-      Run_Multi_Worker (Num_Workers, Shared_Cfg, Poll_Timeout_Ms, Total_Metrics);
+      Run_Multi_Worker
+        (Num_Workers, Shared_Cfg, Poll_Timeout_Ms, Total_Metrics);
    else
-      Run_Single_Worker (Shards (1), Shard_Conns (1));
+      Run_Single_Worker (Shard_1, Conns_1);
    end if;
 
    Close;
    Print_Metrics (Total_Metrics);
+   OS_Exit (0);
 end QUIC_Server_Main;

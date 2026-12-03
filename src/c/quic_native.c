@@ -3825,3 +3825,8 @@ int quic_take_reload(void) {
   }
   return 0;
 }
+
+void quic_os_exit(int code) {
+  (void)fflush(NULL);
+  _exit(code);
+}

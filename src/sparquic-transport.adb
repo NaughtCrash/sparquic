@@ -1,183 +1,8 @@
-pragma SPARK_Mode (Off);
-
-with Ada.Command_Line;
-with Ada.Text_IO;
-with Interfaces.C;
-with Interfaces.C.Strings;
-with System;
+pragma SPARK_Mode (On);
 
 package body Sparquic.Transport is
-   use Interfaces.C;
 
-   Sock_FD       : aliased int := -1;
-   Poll_FD       : aliased int := -1;
-
-   function C_Net_Bind
-     (Is_V6      : int;
-      Addr_Bytes : System.Address;
-      Port       : unsigned_short;
-      Reuse_Port : int;
-      Out_Sock   : System.Address;
-      Out_Poll   : System.Address) return int
-   with Import => True, Convention => C, External_Name => "quic_net_bind";
-
-   function C_Has_Kernel_Reuseport_LB return int
-   with Import => True, Convention => C, External_Name => "quic_has_kernel_reuseport_lb";
-
-   function C_Net_Bind_Workers
-     (Num_Workers : int;
-      Is_V6       : int;
-      Addr_Bytes  : System.Address;
-      Port        : unsigned_short;
-      Out_Sock    : System.Address;
-      Out_Poll    : System.Address) return int
-   with Import => True, Convention => C, External_Name => "quic_net_bind_workers";
-
-   procedure C_Activate_Worker_Socket (Worker_ID : int)
-   with Import => True, Convention => C, External_Name => "quic_activate_worker_socket";
-
-   function C_Worker_Park (Worker_ID : int; Timeout_Ms : int) return int
-   with Import => True, Convention => C, External_Name => "quic_worker_park";
-
-   procedure C_Worker_Unpark (Worker_ID : int)
-   with Import => True, Convention => C, External_Name => "quic_worker_unpark";
-
-   function C_Net_Wait_Readable
-     (Poll_FD    : int;
-      Sock_FD    : int;
-      Timeout_Ms : int) return int
-   with Import => True, Convention => C, External_Name => "quic_net_wait_readable";
-
-   function C_Net_Recv_ECN
-     (Sock_FD        : int;
-      Out_Is_V6      : System.Address;
-      Out_Peer_Bytes : System.Address;
-      Out_Port       : System.Address;
-      Out_Data       : System.Address;
-      Max_Len        : int;
-      Out_Len        : System.Address;
-      Out_ECN        : System.Address) return int
-   with Import => True, Convention => C, External_Name => "quic_net_recv_nonblock_ecn";
-
-   function C_Net_Send_ECN
-     (Sock_FD    : int;
-      Is_V6      : int;
-      Addr_Bytes : System.Address;
-      Port       : unsigned_short;
-      Data       : System.Address;
-      Len        : int;
-      Tx_ECN     : int) return int
-   with Import => True, Convention => C, External_Name => "quic_net_send_to_ecn";
-
-   type C_TX_Desc is record
-      Data       : System.Address;
-      Addr_Bytes : System.Address;
-      Len        : int;
-      Port       : unsigned_short;
-      Is_V6      : unsigned_char;
-      Tx_ECN     : unsigned_char;
-   end record
-   with Convention => C;
-
-   type C_TX_Desc_Array is array (TX_Batch_Index) of C_TX_Desc
-   with Convention => C;
-
-   function C_Net_Send_Batch_ECN
-     (Sock_FD : int;
-      Items   : System.Address;
-      Count   : int) return int
-   with Import => True, Convention => C, External_Name => "quic_net_send_batch_ecn";
-
-   type C_RX_Desc is record
-      Data       : System.Address;
-      Addr_Bytes : System.Address;
-      Max_Len    : int;
-      Out_Len    : int;
-      Out_ECN    : int;
-      Out_Port   : unsigned_short;
-      Out_Is_V6  : unsigned_char;
-   end record
-   with Convention => C;
-
-   type C_RX_Desc_Array is array (RX_Batch_Index) of C_RX_Desc
-   with Convention => C;
-
-   function C_Net_Recv_Batch_ECN
-     (Sock_FD   : int;
-      Items     : System.Address;
-      Max_Count : int;
-      Out_Count : System.Address) return int
-   with Import => True, Convention => C, External_Name => "quic_net_recv_batch_ecn";
-
-   procedure C_Net_Close (Sock : int; Poll : int)
-   with Import => True, Convention => C, External_Name => "quic_net_close";
-
-   function C_Random_Bytes (Buf : System.Address; Len : int) return int
-   with Import => True, Convention => C, External_Name => "quic_random_bytes";
-
-   function C_Monotonic_Ms return Interfaces.Unsigned_64
-   with Import => True, Convention => C, External_Name => "quic_monotonic_ms";
-
-   function C_Load_Cert_File
-     (Path    : Interfaces.C.Strings.chars_ptr;
-      Out_Buf : System.Address;
-      Max_Len : int;
-      Out_Len : System.Address) return int
-   with Import => True, Convention => C, External_Name => "quic_load_cert_file";
-
-   function C_Load_Key_File
-     (Path       : Interfaces.C.Strings.chars_ptr;
-      Out_Seed32 : System.Address) return int
-   with Import => True, Convention => C, External_Name => "quic_load_key_file";
-
-   function C_Read_WWW_File
-     (WWW_Root  : Interfaces.C.Strings.chars_ptr;
-      Rel_Path  : System.Address;
-      Path_Len  : int;
-      Offset    : Interfaces.Unsigned_64;
-      Out_Buf   : System.Address;
-      Max_Len   : int;
-      Out_Read  : System.Address;
-      Out_Total : System.Address) return int
-   with Import => True, Convention => C, External_Name => "quic_read_www_file";
-
-   function C_Load_Any_Key_File
-     (Path        : Interfaces.C.Strings.chars_ptr;
-      Out_Seed32  : System.Address;
-      Out_RSA_DER : System.Address;
-      Max_RSA_Len : int;
-      Out_RSA_Len : System.Address;
-      Out_Kind    : System.Address) return int
-   with Import => True, Convention => C, External_Name => "quic_load_any_key_file";
-
-   function C_Load_Raw_File
-     (Path    : Interfaces.C.Strings.chars_ptr;
-      Out_Buf : System.Address;
-      Max_Len : int;
-      Out_Len : System.Address) return int
-   with Import => True, Convention => C, External_Name => "quic_load_raw_file";
-
-   --  POSIX sigaction(SIGINT/SIGTERM/SIGHUP) bindings for graceful shutdown & atomic cert reload
-   procedure C_Install_Signals (Reset_Flags : int)
-   with Import => True, Convention => C, External_Name => "quic_install_signals";
-
-   function C_Check_Shutdown return int
-   with Import => True, Convention => C, External_Name => "quic_check_shutdown";
-
-   function C_Take_Reload return int
-   with Import => True, Convention => C, External_Name => "quic_take_reload";
-
-   function Parse_ECN (V : int) return ECN_Codepoint is
-   begin
-      case V mod 4 is
-         when 1      => return ECN_ECT1;
-         when 2      => return ECN_ECT0;
-         when 3      => return ECN_CE;
-         when others => return ECN_Not_ECT;
-      end case;
-   end Parse_ECN;
-
-   function Encode_ECN (E : ECN_Codepoint) return int is
+   function Encode_ECN (E : ECN_Codepoint) return Raw_ECN_Bits is
    begin
       case E is
          when ECN_Not_ECT => return 0;
@@ -187,40 +12,109 @@ package body Sparquic.Transport is
       end case;
    end Encode_ECN;
 
+   function Decode_ECN (V : Raw_ECN_Bits) return ECN_Codepoint is
+   begin
+      case V is
+         when 0 => return ECN_Not_ECT;
+         when 1 => return ECN_ECT1;
+         when 2 => return ECN_ECT0;
+         when 3 => return ECN_CE;
+      end case;
+   end Decode_ECN;
+
+   function Pack_IP_Bytes (Addr : IP_Address) return Addr16_Bytes is
+      Res : Addr16_Bytes := [others => 0];
+   begin
+      if Addr.Family = IPv4 then
+         for I in 1 .. 4 loop
+            Res (I) := Addr.V4 (I);
+         end loop;
+      else
+         for I in 1 .. 16 loop
+            Res (I) := Addr.V6 (I);
+         end loop;
+      end if;
+      return Res;
+   end Pack_IP_Bytes;
+
+   function Arg_Equals
+     (Idx    : Positive;
+      Target : String) return Boolean
+   with
+     Global => null,
+     Pre    => Target'Length <= Max_CLI_Arg_Len
+   is
+      Buf   : CLI_Arg_Buffer;
+      Len   : CLI_Arg_Len_Type;
+      Trunc : Boolean;
+   begin
+      FFI_Get_Arg (Idx, Buf, Len, Trunc);
+      return not Trunc
+        and then Len = Target'Length
+        and then Buf (1 .. Len) = Target;
+   end Arg_Equals;
+
+   function Has_CLI_Flag (Flag : String) return Boolean with
+     Global => null,
+     Pre    => Flag'Length <= Max_CLI_Arg_Len
+   is
+      N : constant Natural := FFI_Arg_Count;
+   begin
+      for I in 1 .. N loop
+         if Arg_Equals (I, Flag) then
+            return True;
+         end if;
+      end loop;
+      return False;
+   end Has_CLI_Flag;
+
+   procedure Find_Flag_Value
+     (Flag       : String;
+      Val_Buf    : out CLI_Arg_Buffer;
+      Val_Len    : out CLI_Arg_Len_Type;
+      Found_Flag : out Boolean;
+      Valid_Val  : out Boolean)
+   with
+     Global => null,
+     Pre    => Flag'Length <= Max_CLI_Arg_Len,
+     Always_Terminates
+   is
+      N     : constant Natural := FFI_Arg_Count;
+      Trunc : Boolean;
+   begin
+      Val_Buf    := [others => ' '];
+      Val_Len    := 0;
+      Found_Flag := False;
+      Valid_Val  := False;
+      for I in 1 .. N loop
+         if Arg_Equals (I, Flag) then
+            Found_Flag := True;
+            if I < N then
+               FFI_Get_Arg (I + 1, Val_Buf, Val_Len, Trunc);
+               Valid_Val := not Trunc;
+            end if;
+            return;
+         end if;
+      end loop;
+   end Find_Flag_Value;
+
    procedure Bind
      (Addr   : IP_Address;
       Port   : Port_Number;
       Status : out Status_Code)
    is
-      V6_Flag   : constant int := (if Addr.Family = IPv6 then 1 else 0);
-      RP_Flag   : constant int := (if CLI_Reuse_Port then 1 else 0);
-      Addr_Buf  : array (1 .. 16) of Byte := [others => 0];
-      Rc        : int;
    begin
-      Close;
-      if Addr.Family = IPv4 then
-         for I in 1 .. 4 loop
-            Addr_Buf (I) := Addr.V4 (I);
-         end loop;
-      else
-         for I in 1 .. 16 loop
-            Addr_Buf (I) := Addr.V6 (I);
-         end loop;
-      end if;
-
-      Rc := C_Net_Bind
-        (V6_Flag,
-         Addr_Buf (1)'Address,
-         unsigned_short (Port),
-         RP_Flag,
-         Sock_FD'Address,
-         Poll_FD'Address);
-      Status := (if Rc = 0 then Ok else IO_Error);
+      FFI_Bind
+        (Is_V6      => Addr.Family = IPv6,
+         Addr16     => Pack_IP_Bytes (Addr),
+         Port       => Port,
+         Reuse_Port => CLI_Reuse_Port,
+         Status     => Status);
    end Bind;
 
    function Has_Kernel_Reuseport_LB return Boolean is
    begin
-      return C_Has_Kernel_Reuseport_LB /= 0;
+      return FFI_Has_Reuseport_LB;
    end Has_Kernel_Reuseport_LB;
 
    procedure Bind_Server_Workers
@@ -229,54 +123,37 @@ package body Sparquic.Transport is
       Num_Workers : Positive;
       Status      : out Status_Code)
    is
-      V6_Flag  : constant int := (if Addr.Family = IPv6 then 1 else 0);
-      Addr_Buf : array (1 .. 16) of Byte := [others => 0];
-      Rc       : int;
    begin
-      Close;
-      if Addr.Family = IPv4 then
-         for I in 1 .. 4 loop
-            Addr_Buf (I) := Addr.V4 (I);
-         end loop;
-      else
-         for I in 1 .. 16 loop
-            Addr_Buf (I) := Addr.V6 (I);
-         end loop;
-      end if;
-
-      Rc := C_Net_Bind_Workers
-        (int (Num_Workers),
-         V6_Flag,
-         Addr_Buf (1)'Address,
-         unsigned_short (Port),
-         Sock_FD'Address,
-         Poll_FD'Address);
-      Status := (if Rc = 0 then Ok else IO_Error);
+      FFI_Bind_Workers
+        (Num_Workers => Num_Workers,
+         Is_V6       => Addr.Family = IPv6,
+         Addr16      => Pack_IP_Bytes (Addr),
+         Port        => Port,
+         Status      => Status);
    end Bind_Server_Workers;
 
-   procedure Activate_Worker_Socket
-     (Worker_ID : Positive)
-   is
+   procedure Activate_Worker_Socket (Worker_ID : Positive) is
    begin
-      C_Activate_Worker_Socket (int (Worker_ID));
+      FFI_Activate_Worker (Worker_ID);
    end Activate_Worker_Socket;
 
    procedure Park_Worker
      (Worker_ID  : Positive;
       Timeout_Ms : Integer)
    is
-      Rc : int;
    begin
-      Rc := C_Worker_Park (int (Worker_ID), int (Timeout_Ms));
-      pragma Unreferenced (Rc);
+      FFI_Park_Worker (Worker_ID, Timeout_Ms);
    end Park_Worker;
 
-   procedure Unpark_Worker
-     (Worker_ID : Positive)
-   is
+   procedure Unpark_Worker (Worker_ID : Positive) is
    begin
-      C_Worker_Unpark (int (Worker_ID));
+      FFI_Unpark_Worker (Worker_ID);
    end Unpark_Worker;
+
+   procedure CPU_Relax is
+   begin
+      FFI_CPU_Relax;
+   end CPU_Relax;
 
    procedure Open_Client
      (Family : Address_Family;
@@ -296,32 +173,15 @@ package body Sparquic.Transport is
       Tx_ECN : ECN_Codepoint;
       Status : out Status_Code)
    is
-      Rc : int;
    begin
-      if Sock_FD < 0 then
-         Status := Closed;
-         return;
-      end if;
-      if Dest.Addr.Family = IPv4 then
-         Rc := C_Net_Send_ECN
-           (Sock_FD,
-            0,
-            Dest.Addr.V4 (1)'Address,
-            unsigned_short (Dest.Port),
-            Data.Data (1)'Address,
-            int (Data.Length),
-            Encode_ECN (Tx_ECN));
-      else
-         Rc := C_Net_Send_ECN
-           (Sock_FD,
-            1,
-            Dest.Addr.V6 (1)'Address,
-            unsigned_short (Dest.Port),
-            Data.Data (1)'Address,
-            int (Data.Length),
-            Encode_ECN (Tx_ECN));
-      end if;
-      Status := (if Rc = 0 then Ok else IO_Error);
+      FFI_Send_ECN
+        (Is_V6   => Dest.Addr.Family = IPv6,
+         Addr16  => Pack_IP_Bytes (Dest.Addr),
+         Port    => Dest.Port,
+         Data    => Data.Data,
+         Len     => Data.Length,
+         Raw_ECN => Encode_ECN (Tx_ECN),
+         Status  => Status);
    end Send_To_ECN;
 
    procedure Send_To
@@ -338,32 +198,8 @@ package body Sparquic.Transport is
       Count  : TX_Batch_Count;
       Status : out Status_Code)
    is
-      Descs : C_TX_Desc_Array;
-      Rc    : int;
    begin
-      if Count = 0 then
-         Status := Ok;
-         return;
-      end if;
-      if Sock_FD < 0 then
-         Status := Closed;
-         return;
-      end if;
-      for I in 1 .. Count loop
-         Descs (I).Data := Items (I).Pkt.Data (1)'Address;
-         if Items (I).Dest.Addr.Family = IPv4 then
-            Descs (I).Is_V6      := 0;
-            Descs (I).Addr_Bytes := Items (I).Dest.Addr.V4 (1)'Address;
-         else
-            Descs (I).Is_V6      := 1;
-            Descs (I).Addr_Bytes := Items (I).Dest.Addr.V6 (1)'Address;
-         end if;
-         Descs (I).Len    := int (Items (I).Pkt.Length);
-         Descs (I).Port   := unsigned_short (Items (I).Dest.Port);
-         Descs (I).Tx_ECN := unsigned_char (Encode_ECN (Items (I).Tx_ECN));
-      end loop;
-      Rc := C_Net_Send_Batch_ECN (Sock_FD, Descs (1)'Address, int (Count));
-      Status := (if Rc = 0 then Ok else IO_Error);
+      FFI_Send_Batch_ECN (Items, Count, Status);
    end Send_Batch_ECN;
 
    procedure Receive_Batch_ECN
@@ -371,66 +207,8 @@ package body Sparquic.Transport is
       Count  : out RX_Batch_Count;
       Status : out Status_Code)
    is
-      type Addr16_Array is array (RX_Batch_Index, 1 .. 16) of aliased Byte;
-      Addrs   : Addr16_Array;
-      Descs   : C_RX_Desc_Array;
-      Out_Cnt : aliased int := 0;
-      Rc      : int;
    begin
-      Count := 0;
-      if Sock_FD < 0 then
-         Status := Closed;
-         return;
-      end if;
-      for I in RX_Batch_Index loop
-         Descs (I).Data       := Items (I).Pkt.Data (1)'Address;
-         Descs (I).Addr_Bytes := Addrs (I, 1)'Address;
-         Descs (I).Max_Len    := int (Max_Datagram_Size);
-         Descs (I).Out_Len    := 0;
-         Descs (I).Out_ECN    := 0;
-         Descs (I).Out_Port   := 0;
-         Descs (I).Out_Is_V6  := 0;
-      end loop;
-      Rc := C_Net_Recv_Batch_ECN
-        (Sock_FD, Descs (1)'Address, int (Max_RX_Batch), Out_Cnt'Address);
-      if Rc = 0 and then Out_Cnt > 0 then
-         declare
-            N : constant Natural := Natural'Min (Natural (Out_Cnt), Max_RX_Batch);
-            Valid : Natural := 0;
-         begin
-            for I in 1 .. N loop
-               if Descs (I).Out_Len > 0
-                 and then Natural (Descs (I).Out_Len) <= Max_Datagram_Size
-               then
-                  Valid := Valid + 1;
-                  Items (I).Pkt.Length := Natural (Descs (I).Out_Len);
-                  if Descs (I).Out_Is_V6 = 0 then
-                     Items (I).From :=
-                       (Addr =>
-                          (Family => IPv4,
-                           V4     => [Addrs (I, 1), Addrs (I, 2), Addrs (I, 3), Addrs (I, 4)]),
-                        Port => Port_Number (Descs (I).Out_Port));
-                  else
-                     declare
-                        V6 : IPv6_Address;
-                     begin
-                        for K in 1 .. 16 loop
-                           V6 (K) := Addrs (I, K);
-                        end loop;
-                        Items (I).From :=
-                          (Addr => (Family => IPv6, V6 => V6),
-                           Port => Port_Number (Descs (I).Out_Port));
-                     end;
-                  end if;
-                  Items (I).Rx_ECN := Parse_ECN (Descs (I).Out_ECN);
-               else
-                  exit;
-               end if;
-            end loop;
-            Count := Valid;
-         end;
-      end if;
-      Status := Ok;
+      FFI_Recv_Batch_ECN (Items, Count, Status);
    end Receive_Batch_ECN;
 
    procedure Receive_Nonblock_ECN
@@ -440,56 +218,47 @@ package body Sparquic.Transport is
       Out_ECN    : out ECN_Codepoint;
       Status     : out Status_Code)
    is
-      Out_V6   : aliased unsigned_char := 0;
-      Peer_B   : array (1 .. 16) of Byte;
-      Out_Port : aliased unsigned_short := 0;
-      Out_Len  : aliased int := 0;
-      Raw_ECN  : aliased int := 0;
-      Rc       : int;
+      Is_V6   : Boolean;
+      Addr16  : Addr16_Bytes;
+      Port    : Port_Number;
+      Out_Len : Datagram_Length;
+      Raw_ECN : Raw_ECN_Bits;
    begin
-      From       := Null_Endpoint;
-      Data.Length := 0;
-      Got_Packet := False;
-      Out_ECN    := ECN_Not_ECT;
+      From    := Null_Endpoint;
+      Out_ECN := ECN_Not_ECT;
 
-      if Sock_FD < 0 then
-         Status := Closed;
-         return;
-      end if;
+      FFI_Recv_ECN
+        (Is_V6      => Is_V6,
+         Addr16     => Addr16,
+         Port       => Port,
+         Data       => Data.Data,
+         Out_Len    => Out_Len,
+         Raw_ECN    => Raw_ECN,
+         Got_Packet => Got_Packet,
+         Status     => Status);
 
-      Rc := C_Net_Recv_ECN
-        (Sock_FD,
-         Out_V6'Address,
-         Peer_B (1)'Address,
-         Out_Port'Address,
-         Data.Data (1)'Address,
-         int (Max_Datagram_Size),
-         Out_Len'Address,
-         Raw_ECN'Address);
-
-      if Rc = 0 and then Out_Len > 0 and then Natural (Out_Len) <= Max_Datagram_Size then
-         Data.Length := Natural (Out_Len);
-         if Out_V6 = 0 then
+      if Got_Packet and then Status = Ok then
+         Data.Length := Out_Len;
+         if not Is_V6 then
             From :=
               (Addr =>
                  (Family => IPv4,
-                  V4     => [Peer_B (1), Peer_B (2), Peer_B (3), Peer_B (4)]),
-               Port => Port_Number (Out_Port));
+                  V4     => [Addr16 (1), Addr16 (2), Addr16 (3), Addr16 (4)]),
+               Port => Port);
          else
             declare
                V6 : IPv6_Address;
             begin
                for I in 1 .. 16 loop
-                  V6 (I) := Peer_B (I);
+                  V6 (I) := Addr16 (I);
                end loop;
-               From := (Addr => (Family => IPv6, V6 => V6), Port => Port_Number (Out_Port));
+               From := (Addr => (Family => IPv6, V6 => V6), Port => Port);
             end;
          end if;
-         Out_ECN    := Parse_ECN (Raw_ECN);
-         Got_Packet := True;
-         Status     := Ok;
+         Out_ECN := Decode_ECN (Raw_ECN);
       else
-         Status := Ok;
+         Got_Packet  := False;
+         Data.Length := 0;
       end if;
    end Receive_Nonblock_ECN;
 
@@ -509,23 +278,8 @@ package body Sparquic.Transport is
       Readable   : out Boolean;
       Status     : out Status_Code)
    is
-      Rc : int;
    begin
-      Readable := False;
-      if Sock_FD < 0 then
-         Status := Closed;
-         return;
-      end if;
-      Rc := C_Net_Wait_Readable (Poll_FD, Sock_FD, int (Timeout_Ms));
-      if Rc > 0 then
-         Readable := True;
-         Status   := Ok;
-      elsif Rc = 0 then
-         Readable := False;
-         Status   := Timeout;
-      else
-         Status := Closed;
-      end if;
+      FFI_Wait_Readable (Timeout_Ms, Readable, Status);
    end Wait_Readable;
 
    procedure Receive_From
@@ -538,114 +292,85 @@ package body Sparquic.Transport is
       Got   : Boolean;
       St    : Status_Code;
    begin
-      From := Null_Endpoint;
-      Data := Empty_Datagram;
-      if Sock_FD < 0 then
-         Status := Closed;
+      Receive_Nonblock (From, Data, Got, St);
+      if St = Closed then
+         Data.Length := 0;
+         Status      := Closed;
          return;
       end if;
-
-      --  Check immediately first in case datagram already arrived before Wait_Readable
-      Receive_Nonblock (From, Data, Got, St);
-      if Got then
+      if Got and then St = Ok then
          Status := Ok;
          return;
       end if;
 
       Wait_Readable (Timeout_Ms, Ready, St);
       if St = Closed then
-         Status := Closed;
+         Data.Length := 0;
+         Status      := Closed;
          return;
       end if;
       if not Ready then
-         Status := Timeout;
+         Data.Length := 0;
+         Status      := Timeout;
          return;
       end if;
 
       Receive_Nonblock (From, Data, Got, St);
-      if Got then
+      if Got and then St = Ok then
          Status := Ok;
       else
-         Status := Timeout;
+         Data.Length := 0;
+         Status      := Timeout;
       end if;
    end Receive_From;
 
    procedure Close is
    begin
-      if Sock_FD >= 0 or else Poll_FD >= 0 then
-         C_Net_Close (Sock_FD, Poll_FD);
-      end if;
-      Sock_FD := -1;
-      Poll_FD := -1;
+      FFI_Close;
    end Close;
 
    function CLI_Reuse_Port return Boolean is
    begin
-      for I in 1 .. Ada.Command_Line.Argument_Count loop
-         if Ada.Command_Line.Argument (I) = "--reuseport" then
-            return True;
-         end if;
-      end loop;
-      return False;
+      return Has_CLI_Flag ("--reuseport");
    end CLI_Reuse_Port;
 
    function CLI_Workers return Positive is
+      Val_Buf    : CLI_Arg_Buffer;
+      Val_Len    : CLI_Arg_Len_Type;
+      Found_Flag : Boolean;
+      Valid_Val  : Boolean;
+      V          : Natural := 0;
    begin
-      for I in 1 .. Ada.Command_Line.Argument_Count - 1 loop
-         if Ada.Command_Line.Argument (I) = "--workers" then
-            declare
-               Arg : constant String := Ada.Command_Line.Argument (I + 1);
-               V   : Natural := 0;
-            begin
-               for Ch of Arg loop
-                  if Ch in '0' .. '9' then
-                     if V <= 100 then
-                        V := V * 10 + (Character'Pos (Ch) - Character'Pos ('0'));
-                     end if;
-                  else
-                     return 1;
-                  end if;
-               end loop;
-               if V >= 1 and then V <= 4 then
-                  return V;
-               elsif V > 4 then
-                  return 4;
+      Find_Flag_Value ("--workers", Val_Buf, Val_Len, Found_Flag, Valid_Val);
+      if Found_Flag and then Valid_Val and then Val_Len > 0 then
+         for K in 1 .. Val_Len loop
+            pragma Loop_Invariant (V <= 1_010);
+            if Val_Buf (K) in '0' .. '9' then
+               if V <= 100 then
+                  V := V * 10 + (Character'Pos (Val_Buf (K)) - Character'Pos ('0'));
                end if;
-            end;
+            else
+               return 1;
+            end if;
+         end loop;
+         if V in 1 .. 4 then
+            return V;
+         elsif V > 4 then
+            return 4;
          end if;
-      end loop;
+      end if;
       return 1;
    end CLI_Workers;
 
    function CLI_Use_IPv6 return Boolean is
    begin
-      for I in 1 .. Ada.Command_Line.Argument_Count loop
-         if Ada.Command_Line.Argument (I) = "--ipv6" then
-            return True;
-         end if;
-      end loop;
-      return False;
+      return Has_CLI_Flag ("--ipv6");
    end CLI_Use_IPv6;
 
    function CLI_Force_Retry return Boolean is
    begin
-      for I in 1 .. Ada.Command_Line.Argument_Count loop
-         if Ada.Command_Line.Argument (I) = "--retry" then
-            return True;
-         end if;
-      end loop;
-      return False;
+      return Has_CLI_Flag ("--retry");
    end CLI_Force_Retry;
-
-   function Has_CLI_Flag (Flag : String) return Boolean is
-   begin
-      for I in 1 .. Ada.Command_Line.Argument_Count loop
-         if Ada.Command_Line.Argument (I) = Flag then
-            return True;
-         end if;
-      end loop;
-      return False;
-   end Has_CLI_Flag;
 
    function CLI_Use_P256 return Boolean is
    begin
@@ -678,13 +403,13 @@ package body Sparquic.Transport is
    end CLI_Has_OCSP;
 
    function CLI_SNI_Count return Natural is
+      N     : constant Natural := FFI_Arg_Count;
       Count : Natural := 0;
    begin
-      for I in 1 .. Ada.Command_Line.Argument_Count loop
-         if Ada.Command_Line.Argument (I) = "--sni" then
-            if Count < Natural'Last then
-               Count := Count + 1;
-            end if;
+      for I in 1 .. N loop
+         pragma Loop_Invariant (Count <= I - 1);
+         if Arg_Equals (I, "--sni") then
+            Count := Count + 1;
          end if;
       end loop;
       return Count;
@@ -707,39 +432,36 @@ package body Sparquic.Transport is
 
    procedure Set_Process_Failure is
    begin
-      Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+      FFI_Set_Exit_Failure;
    end Set_Process_Failure;
+
+   procedure OS_Exit (Code : Natural) is
+   begin
+      FFI_OS_Exit (Code);
+   end OS_Exit;
+
+   procedure Log_Server_Line (Msg : String) is
+   begin
+      FFI_Log_Line (Msg);
+   end Log_Server_Line;
 
    procedure Load_Client_CA_Or_Pinned
      (Buf    : out Byte_Array;
       Length : out Natural;
       Loaded : out Boolean)
    is
+      Val_Buf    : CLI_Arg_Buffer;
+      Val_Len    : CLI_Arg_Len_Type;
+      Found_Flag : Boolean;
+      Valid_Val  : Boolean;
    begin
       Buf    := [others => 0];
       Length := 0;
       Loaded := False;
-      for I in 1 .. Ada.Command_Line.Argument_Count loop
-         if Ada.Command_Line.Argument (I) = "--ca" then
-            if I < Ada.Command_Line.Argument_Count then
-               declare
-                  Path_C : Interfaces.C.Strings.chars_ptr :=
-                    Interfaces.C.Strings.New_String (Ada.Command_Line.Argument (I + 1));
-                  Out_L  : aliased int := 0;
-                  Rc     : int;
-               begin
-                  Rc := C_Load_Cert_File
-                    (Path_C, Buf (Buf'First)'Address, int (Buf'Length), Out_L'Address);
-                  Interfaces.C.Strings.Free (Path_C);
-                  if Rc = 0 and then Out_L > 0 and then Natural (Out_L) <= Buf'Length then
-                     Length := Natural (Out_L);
-                     Loaded := True;
-                  end if;
-               end;
-            end if;
-            return;
-         end if;
-      end loop;
+      Find_Flag_Value ("--ca", Val_Buf, Val_Len, Found_Flag, Valid_Val);
+      if Found_Flag and then Valid_Val and then Val_Len > 0 then
+         FFI_Load_Cert_Path (Val_Buf (1 .. Val_Len), Buf, Length, Loaded);
+      end if;
    end Load_Client_CA_Or_Pinned;
 
    procedure CLI_Expected_Host
@@ -747,122 +469,350 @@ package body Sparquic.Transport is
       Length   : out Natural;
       Has_Host : out Boolean)
    is
+      Val_Buf    : CLI_Arg_Buffer;
+      Val_Len    : CLI_Arg_Len_Type;
+      Found_Flag : Boolean;
+      Valid_Val  : Boolean;
    begin
       Buf      := [others => 0];
       Length   := 0;
       Has_Host := False;
-      for I in 1 .. Ada.Command_Line.Argument_Count loop
-         if Ada.Command_Line.Argument (I) = "--host" then
-            if I < Ada.Command_Line.Argument_Count then
-               declare
-                  Arg : constant String := Ada.Command_Line.Argument (I + 1);
-               begin
-                  if Arg'Length in 1 .. 255 then
-                     for K in 1 .. Arg'Length loop
-                        Buf (K) := Byte (Character'Pos (Arg (Arg'First + K - 1)));
-                     end loop;
-                     Length   := Arg'Length;
-                     Has_Host := True;
-                  end if;
-               end;
-            end if;
-            return;
-         end if;
-      end loop;
+      Find_Flag_Value ("--host", Val_Buf, Val_Len, Found_Flag, Valid_Val);
+      if Found_Flag and then Valid_Val and then Val_Len in 1 .. 255 then
+         for K in 1 .. Val_Len loop
+            Buf (K) := Byte (Character'Pos (Val_Buf (K)));
+         end loop;
+         Length   := Val_Len;
+         Has_Host := True;
+      end if;
    end CLI_Expected_Host;
 
-   function Parse_IPv4 (S : String; Ok : out Boolean) return IP_Address is
+   procedure Parse_IPv4
+     (S    : String;
+      Addr : out IP_Address;
+      Ok   : out Boolean)
+   with
+     Global => null,
+     Pre    => S'Last < Positive'Last and then not Addr'Constrained
+   is
       Parts : IPv4_Address := [0, 0, 0, 0];
-      Idx   : Natural := 1;
-      Val   : Natural := 0;
+      Idx   : Positive range 1 .. 4 := 1;
+      Val   : Natural range 0 .. 255 := 0;
       Digit : Boolean := False;
    begin
-      Ok := False;
-      for Ch of S loop
-         if Ch in '0' .. '9' then
-            Val   := Val * 10 + (Character'Pos (Ch) - Character'Pos ('0'));
-            Digit := True;
-            if Val > 255 then
-               return Any_V4_Addr;
-            end if;
-         elsif Ch = '.' and then Digit and then Idx < 4 then
+      Addr := Any_V4_Addr;
+      Ok   := False;
+      if S'Length = 0 then
+         return;
+      end if;
+      for Pos in S'First .. S'Last loop
+         if S (Pos) in '0' .. '9' then
+            declare
+               D : constant Natural :=
+                 Character'Pos (S (Pos)) - Character'Pos ('0');
+            begin
+               if Val > (255 - D) / 10 then
+                  return;
+               end if;
+               Val   := Val * 10 + D;
+               Digit := True;
+            end;
+         elsif S (Pos) = '.' and then Digit and then Idx < 4 then
             Parts (Idx) := Byte (Val);
             Idx   := Idx + 1;
             Val   := 0;
             Digit := False;
          else
-            return Any_V4_Addr;
+            return;
          end if;
       end loop;
-      if Idx /= 4 or else not Digit then
-         return Any_V4_Addr;
+      if Idx = 4 and then Digit then
+         Parts (4) := Byte (Val);
+         Addr      := (Family => IPv4, V4 => Parts);
+         Ok        := True;
       end if;
-      Parts (4) := Byte (Val);
-      Ok := True;
-      return (Family => IPv4, V4 => Parts);
    end Parse_IPv4;
+
+   procedure Parse_U64_Bounded
+     (S       : String;
+      Min_Val : U64;
+      Max_Val : U64;
+      Result  : out U64;
+      Ok      : out Boolean)
+   with
+     Global => null,
+     Pre    => S'Last < Positive'Last and then Min_Val <= Max_Val,
+     Post   => (if Ok then Result in Min_Val .. Max_Val)
+   is
+      Acc : U64 := 0;
+   begin
+      Result := Min_Val;
+      Ok     := False;
+      if S'Length = 0 then
+         return;
+      end if;
+      for Pos in S'First .. S'Last loop
+         pragma Loop_Invariant (Acc <= Max_Val);
+         if S (Pos) in '0' .. '9' then
+            declare
+               D : constant U64 :=
+                 U64 (Character'Pos (S (Pos)) - Character'Pos ('0'));
+            begin
+               if Max_Val < D or else Acc > (Max_Val - D) / 10 then
+                  return;
+               end if;
+               Acc := Acc * 10 + D;
+            end;
+         else
+            return;
+         end if;
+      end loop;
+      if Acc >= Min_Val then
+         Result := Acc;
+         Ok     := True;
+      end if;
+   end Parse_U64_Bounded;
 
    procedure CLI_Bind_Config
      (Addr : out IP_Address;
       Port : out Port_Number)
    is
-      N     : constant Natural := Ada.Command_Line.Argument_Count;
+      N     : constant Natural := FFI_Arg_Count;
+      V_Buf : CLI_Arg_Buffer;
+      V_Len : CLI_Arg_Len_Type;
+      Trunc : Boolean;
+      P4    : IP_Address;
       Valid : Boolean;
+      P_Val : U64;
    begin
       Addr := (if CLI_Use_IPv6 then Loopback_V6_Addr else Loopback_V4_Addr);
       Port := Default_Server_Port;
-      for I in 1 .. N loop
-         if Ada.Command_Line.Argument (I) = "--bind" and then I < N then
-            declare
-               S : constant String := Ada.Command_Line.Argument (I + 1);
-            begin
-               if S = "::" then
-                  Addr := Any_V6_Addr;
-               elsif S = "::1" then
-                  Addr := Loopback_V6_Addr;
-               else
-                  declare
-                     P4 : constant IP_Address := Parse_IPv4 (S, Valid);
-                  begin
+      if N >= 2 then
+         for I in 1 .. N - 1 loop
+            if Arg_Equals (I, "--bind") then
+               FFI_Get_Arg (I + 1, V_Buf, V_Len, Trunc);
+               if not Trunc and then V_Len > 0 then
+                  if V_Len = 2 and then V_Buf (1 .. 2) = "::" then
+                     Addr := Any_V6_Addr;
+                  elsif V_Len = 3 and then V_Buf (1 .. 3) = "::1" then
+                     Addr := Loopback_V6_Addr;
+                  else
+                     Parse_IPv4 (V_Buf (1 .. V_Len), P4, Valid);
                      if Valid then
                         Addr := P4;
                      end if;
-                  end;
+                  end if;
                end if;
-            end;
-         elsif Ada.Command_Line.Argument (I) = "--port" and then I < N then
-            begin
-               Port := Port_Number'Value (Ada.Command_Line.Argument (I + 1));
-            exception
-               when Constraint_Error =>
+            elsif Arg_Equals (I, "--port") then
+               FFI_Get_Arg (I + 1, V_Buf, V_Len, Trunc);
+               if not Trunc and then V_Len > 0 then
+                  Parse_U64_Bounded
+                    (V_Buf (1 .. V_Len), 0, U64 (Port_Number'Last), P_Val, Valid);
+                  if Valid then
+                     Port := Port_Number (P_Val);
+                  else
+                     Port := Default_Server_Port;
+                  end if;
+               else
                   Port := Default_Server_Port;
-            end;
-         end if;
-      end loop;
+               end if;
+            end if;
+         end loop;
+      end if;
    end CLI_Bind_Config;
 
-   function Trim_ASCII (S : String) return String is
-      L : Positive := S'First;
-      R : Natural  := S'Last;
+   function Is_ASCII_Blank (Ch : Character) return Boolean is
+     (Ch = ' ' or else Ch = ASCII.HT or else Ch = ASCII.CR);
+
+   procedure Trim_Bounds
+     (Buf      : Cfg_Line_Buffer;
+      First_In : Positive;
+      Last_In  : Natural;
+      Out_F    : out Positive;
+      Out_L    : out Natural)
+   with
+     Global => null,
+     Pre    => First_In <= Max_Cfg_Line_Len + 1
+       and then Last_In <= Max_Cfg_Line_Len,
+     Post   => (if Out_F <= Out_L then
+                  Out_F >= First_In
+                  and then Out_L <= Last_In
+                  and then Out_L <= Max_Cfg_Line_Len)
+   is
+      F : Positive;
+      L : Positive;
    begin
-      if S'Length = 0 then
-         return "";
+      if First_In > Last_In then
+         Out_F := 1;
+         Out_L := 0;
+         return;
       end if;
-      while L <= S'Last and then (S (L) = ' ' or else S (L) = ASCII.HT or else S (L) = ASCII.CR) loop
-         exit when L = S'Last;
-         L := L + 1;
+      F := First_In;
+      while F <= Last_In and then Is_ASCII_Blank (Buf (F)) loop
+         pragma Loop_Invariant (F in First_In .. Last_In);
+         pragma Loop_Variant (Increases => F);
+         if F = Last_In then
+            Out_F := 1;
+            Out_L := 0;
+            return;
+         end if;
+         F := F + 1;
       end loop;
-      if S (L) = ' ' or else S (L) = ASCII.HT or else S (L) = ASCII.CR then
-         return "";
-      end if;
-      while R >= L and then (S (R) = ' ' or else S (R) = ASCII.HT or else S (R) = ASCII.CR) loop
-         R := R - 1;
+      L := Last_In;
+      while L > F and then Is_ASCII_Blank (Buf (L)) loop
+         pragma Loop_Invariant (L in F + 1 .. Last_In);
+         pragma Loop_Variant (Decreases => L);
+         L := L - 1;
       end loop;
-      if R < L then
-         return "";
+      Out_F := F;
+      Out_L := L;
+   end Trim_Bounds;
+
+   procedure Apply_Config_Pair
+     (Key      : String;
+      Val      : String;
+      New_Cfg  : in out Server_App_Config;
+      New_Bind : in out IP_Address;
+      Saw_Bind : in out Boolean;
+      Saw_Port : in out Boolean;
+      Pair_Ok  : out Boolean)
+   with
+     Global => null,
+     Pre    => Key'Last < Positive'Last
+       and then Val'Last < Positive'Last
+       and then not New_Bind'Constrained
+   is
+      Parsed_U64 : U64;
+      P4         : IP_Address;
+      V_Ok       : Boolean;
+   begin
+      Pair_Ok := True;
+      if Key = "bind_ip" then
+         if Val = "::" then
+            New_Bind := Any_V6_Addr;
+            Saw_Bind := True;
+         elsif Val = "::1" then
+            New_Bind := Loopback_V6_Addr;
+            Saw_Bind := True;
+         else
+            Parse_IPv4 (Val, P4, V_Ok);
+            if V_Ok then
+               New_Bind := P4;
+               Saw_Bind := True;
+            else
+               Pair_Ok := False;
+            end if;
+         end if;
+      elsif Key = "bind_port" then
+         Parse_U64_Bounded (Val, 0, U64 (Port_Number'Last), Parsed_U64, V_Ok);
+         if V_Ok then
+            New_Cfg.Bind_Port := Port_Number (Parsed_U64);
+            Saw_Port := True;
+         else
+            Pair_Ok := False;
+         end if;
+      elsif Key = "max_connections" then
+         Parse_U64_Bounded (Val, 1, U64 (Positive'Last), Parsed_U64, V_Ok);
+         if V_Ok then
+            New_Cfg.Soft_Max_Connections := Positive (Parsed_U64);
+         else
+            Pair_Ok := False;
+         end if;
+      elsif Key = "idle_timeout_ms" then
+         Parse_U64_Bounded (Val, 0, U64'Last, Parsed_U64, V_Ok);
+         if V_Ok then
+            New_Cfg.Idle_Timeout_Ms := Parsed_U64;
+         else
+            Pair_Ok := False;
+         end if;
+      elsif Key = "drain_period_ms" then
+         Parse_U64_Bounded (Val, 0, U64'Last, Parsed_U64, V_Ok);
+         if V_Ok then
+            New_Cfg.Drain_Period_Ms := Parsed_U64;
+         else
+            Pair_Ok := False;
+         end if;
+      elsif Key = "socket_poll_timeout_ms" then
+         Parse_U64_Bounded (Val, 0, U64 (Natural'Last), Parsed_U64, V_Ok);
+         if V_Ok then
+            New_Cfg.Socket_Poll_Timeout_Ms := Natural (Parsed_U64);
+         else
+            Pair_Ok := False;
+         end if;
+      elsif Key = "max_handshake_retries" then
+         Parse_U64_Bounded (Val, 0, U64 (Natural'Last), Parsed_U64, V_Ok);
+         if V_Ok then
+            New_Cfg.Max_Handshake_Retries := Natural (Parsed_U64);
+         else
+            Pair_Ok := False;
+         end if;
+      elsif Key = "retry_hs_threshold" then
+         Parse_U64_Bounded (Val, 0, U64 (Natural'Last), Parsed_U64, V_Ok);
+         if V_Ok then
+            New_Cfg.Retry_HS_Threshold := Natural (Parsed_U64);
+         else
+            Pair_Ok := False;
+         end if;
+      elsif Key = "initial_max_data" then
+         Parse_U64_Bounded (Val, 0, U64'Last, Parsed_U64, V_Ok);
+         if V_Ok then
+            New_Cfg.Initial_Max_Data := Parsed_U64;
+         else
+            Pair_Ok := False;
+         end if;
+      elsif Key = "initial_max_stream_data" then
+         Parse_U64_Bounded (Val, 0, U64'Last, Parsed_U64, V_Ok);
+         if V_Ok then
+            New_Cfg.Initial_Max_Stream_Data := Parsed_U64;
+         else
+            Pair_Ok := False;
+         end if;
+      elsif Key = "initial_max_streams_bidi" then
+         Parse_U64_Bounded (Val, 0, U64'Last, Parsed_U64, V_Ok);
+         if V_Ok then
+            New_Cfg.Initial_Max_Streams_Bidi := Parsed_U64;
+         else
+            Pair_Ok := False;
+         end if;
+      elsif Key = "initial_max_streams_uni" then
+         Parse_U64_Bounded (Val, 0, U64'Last, Parsed_U64, V_Ok);
+         if V_Ok then
+            New_Cfg.Initial_Max_Streams_Uni := Parsed_U64;
+         else
+            Pair_Ok := False;
+         end if;
+      elsif Key = "max_udp_payload_size" then
+         Parse_U64_Bounded (Val, 0, U64'Last, Parsed_U64, V_Ok);
+         if V_Ok then
+            New_Cfg.Max_UDP_Payload_Size := Parsed_U64;
+         else
+            Pair_Ok := False;
+         end if;
+      elsif Key = "ack_delay_exponent" then
+         Parse_U64_Bounded (Val, 0, U64'Last, Parsed_U64, V_Ok);
+         if V_Ok then
+            New_Cfg.Ack_Delay_Exponent := Parsed_U64;
+         else
+            Pair_Ok := False;
+         end if;
+      elsif Key = "max_ack_delay_ms" then
+         Parse_U64_Bounded (Val, 0, U64'Last, Parsed_U64, V_Ok);
+         if V_Ok then
+            New_Cfg.Max_Ack_Delay_Ms := Parsed_U64;
+         else
+            Pair_Ok := False;
+         end if;
+      elsif Key = "active_cid_limit" then
+         Parse_U64_Bounded (Val, 0, U64'Last, Parsed_U64, V_Ok);
+         if V_Ok then
+            New_Cfg.Active_CID_Limit := Parsed_U64;
+         else
+            Pair_Ok := False;
+         end if;
+      else
+         Pair_Ok := False;
       end if;
-      return S (L .. R);
-   end Trim_ASCII;
+   end Apply_Config_Pair;
 
    procedure Load_Server_App_Config
      (Cfg       : in out Server_App_Config;
@@ -872,188 +822,156 @@ package body Sparquic.Transport is
       Loaded    : out Boolean;
       Ok        : out Boolean)
    is
-      N          : constant Natural := Ada.Command_Line.Argument_Count;
-      Path_Found : Boolean := False;
-      File       : Ada.Text_IO.File_Type;
+      Path_Buf   : CLI_Arg_Buffer;
+      Path_Len   : CLI_Arg_Len_Type;
+      Found_Flag : Boolean;
+      Valid_Path : Boolean;
+      Opened     : Boolean;
+      Line_Buf   : Cfg_Line_Buffer;
+      Line_Len   : Cfg_Line_Len_Type;
+      EOF        : Boolean;
+      Overflow   : Boolean;
       New_Cfg    : Server_App_Config := Default_Server_App_Config;
-      New_Bind   : IP_Address := Bind_Addr;
-      Saw_Bind   : Boolean := False;
-      Saw_Port   : Boolean := False;
-      Parse_Ok   : Boolean := True;
+      New_Bind   : IP_Address        := Bind_Addr;
+      Saw_Bind   : Boolean           := False;
+      Saw_Port   : Boolean           := False;
+      Parse_Ok   : Boolean           := True;
+      Saw_EOF    : Boolean           := False;
+      Max_Lines  : constant          := 4_096;
    begin
       Has_Bind := False;
       Has_Port := False;
       Loaded   := False;
       Ok       := True;
 
-      for I in 1 .. N loop
-         if Ada.Command_Line.Argument (I) = "--config" then
-            Path_Found := True;
-            if I = N then
-               Loaded := True;
-               Ok     := False;
-               return;
-            end if;
-            declare
-               Path : constant String := Ada.Command_Line.Argument (I + 1);
-            begin
-               Ada.Text_IO.Open (File, Ada.Text_IO.In_File, Path);
-            exception
-               when others =>
-                  Loaded := True;
-                  Ok     := False;
-                  return;
-            end;
+      Find_Flag_Value ("--config", Path_Buf, Path_Len, Found_Flag, Valid_Path);
+      if not Found_Flag then
+         return;
+      end if;
 
-            Loaded := True;
-            while not Ada.Text_IO.End_Of_File (File) and then Parse_Ok loop
-               declare
-                  Raw_Line : constant String := Ada.Text_IO.Get_Line (File);
-                  Line     : constant String := Trim_ASCII (Raw_Line);
-                  Eq_Pos   : Natural := 0;
-               begin
-                  if Line'Length > 0
-                    and then Line (Line'First) /= '#'
-                    and then Line (Line'First) /= '!'
-                  then
-                     for K in Line'Range loop
-                        if Line (K) = '=' then
-                           Eq_Pos := K;
-                           exit;
-                        end if;
-                     end loop;
+      Loaded := True;
+      if not Valid_Path or else Path_Len = 0 then
+         Ok := False;
+         return;
+      end if;
 
-                     if Eq_Pos <= Line'First or else Eq_Pos >= Line'Last then
+      FFI_Open_Config_File (Path_Buf (1 .. Path_Len), Opened);
+      if not Opened then
+         Ok := False;
+         return;
+      end if;
+
+      for Line_Num in 1 .. Max_Lines loop
+         FFI_Read_Config_Line (Line_Buf, Line_Len, EOF, Overflow);
+         if EOF then
+            Saw_EOF := True;
+            exit;
+         end if;
+         if Overflow then
+            Parse_Ok := False;
+            exit;
+         end if;
+
+         declare
+            LF     : Positive;
+            LL     : Natural;
+            Eq_Pos : Natural := 0;
+         begin
+            Trim_Bounds (Line_Buf, 1, Line_Len, LF, LL);
+            if LF <= LL
+              and then Line_Buf (LF) /= '#'
+              and then Line_Buf (LF) /= '!'
+            then
+               for K in LF .. LL loop
+                  if Line_Buf (K) = '=' then
+                     Eq_Pos := K;
+                     exit;
+                  end if;
+               end loop;
+
+               if Eq_Pos <= LF or else Eq_Pos >= LL then
+                  Parse_Ok := False;
+               else
+                  declare
+                     KF      : Positive;
+                     KL      : Natural;
+                     VF      : Positive;
+                     VL      : Natural;
+                     Pair_Ok : Boolean;
+                  begin
+                     Trim_Bounds (Line_Buf, LF, Eq_Pos - 1, KF, KL);
+                     Trim_Bounds (Line_Buf, Eq_Pos + 1, LL, VF, VL);
+                     if KF > KL or else VF > VL then
                         Parse_Ok := False;
                      else
-                        declare
-                           Key : constant String :=
-                             Trim_ASCII (Line (Line'First .. Eq_Pos - 1));
-                           Val : constant String :=
-                             Trim_ASCII (Line (Eq_Pos + 1 .. Line'Last));
-                        begin
-                           if Key = "bind_ip" then
-                              if Val = "::" then
-                                 New_Bind := Any_V6_Addr;
-                                 Saw_Bind := True;
-                              elsif Val = "::1" then
-                                 New_Bind := Loopback_V6_Addr;
-                                 Saw_Bind := True;
-                              else
-                                 declare
-                                    V4_Ok : Boolean;
-                                    P4    : constant IP_Address := Parse_IPv4 (Val, V4_Ok);
-                                 begin
-                                    if V4_Ok then
-                                       New_Bind := P4;
-                                       Saw_Bind := True;
-                                    else
-                                       Parse_Ok := False;
-                                    end if;
-                                 end;
-                              end if;
-                           elsif Key = "bind_port" then
-                              New_Cfg.Bind_Port := Port_Number'Value (Val);
-                              Saw_Port := True;
-                           elsif Key = "max_connections" then
-                              New_Cfg.Soft_Max_Connections := Positive'Value (Val);
-                           elsif Key = "idle_timeout_ms" then
-                              New_Cfg.Idle_Timeout_Ms := U64'Value (Val);
-                           elsif Key = "drain_period_ms" then
-                              New_Cfg.Drain_Period_Ms := U64'Value (Val);
-                           elsif Key = "socket_poll_timeout_ms" then
-                              New_Cfg.Socket_Poll_Timeout_Ms := Natural'Value (Val);
-                           elsif Key = "max_handshake_retries" then
-                              New_Cfg.Max_Handshake_Retries := Natural'Value (Val);
-                           elsif Key = "retry_hs_threshold" then
-                              New_Cfg.Retry_HS_Threshold := Natural'Value (Val);
-                           elsif Key = "initial_max_data" then
-                              New_Cfg.Initial_Max_Data := U64'Value (Val);
-                           elsif Key = "initial_max_stream_data" then
-                              New_Cfg.Initial_Max_Stream_Data := U64'Value (Val);
-                           elsif Key = "initial_max_streams_bidi" then
-                              New_Cfg.Initial_Max_Streams_Bidi := U64'Value (Val);
-                           elsif Key = "initial_max_streams_uni" then
-                              New_Cfg.Initial_Max_Streams_Uni := U64'Value (Val);
-                           elsif Key = "max_udp_payload_size" then
-                              New_Cfg.Max_UDP_Payload_Size := U64'Value (Val);
-                           elsif Key = "ack_delay_exponent" then
-                              New_Cfg.Ack_Delay_Exponent := U64'Value (Val);
-                           elsif Key = "max_ack_delay_ms" then
-                              New_Cfg.Max_Ack_Delay_Ms := U64'Value (Val);
-                           elsif Key = "active_cid_limit" then
-                              New_Cfg.Active_CID_Limit := U64'Value (Val);
-                           else
-                              Parse_Ok := False;
-                           end if;
-                        exception
-                           when Constraint_Error =>
-                              Parse_Ok := False;
-                        end;
+                        Apply_Config_Pair
+                          (Key      => Line_Buf (KF .. KL),
+                           Val      => Line_Buf (VF .. VL),
+                           New_Cfg  => New_Cfg,
+                           New_Bind => New_Bind,
+                           Saw_Bind => Saw_Bind,
+                           Saw_Port => Saw_Port,
+                           Pair_Ok  => Pair_Ok);
+                        if not Pair_Ok then
+                           Parse_Ok := False;
+                        end if;
                      end if;
-                  end if;
-               end;
-            end loop;
-
-            if Ada.Text_IO.Is_Open (File) then
-               Ada.Text_IO.Close (File);
+                  end;
+               end if;
             end if;
-
-            if Parse_Ok and then Is_Valid_Server_Config (New_Cfg) then
-               Cfg       := New_Cfg;
-               Bind_Addr := New_Bind;
-               Has_Bind  := Saw_Bind;
-               Has_Port  := Saw_Port;
-               Ok        := True;
-            else
-               Ok := False;
-            end if;
-            return;
-         end if;
+         end;
+         exit when not Parse_Ok;
       end loop;
 
-      if not Path_Found then
-         Loaded := False;
-         Ok     := True;
+      --  Fail closed if file exceeded Max_Lines without hitting EOF
+      if Parse_Ok and then not Saw_EOF then
+         Parse_Ok := False;
+      end if;
+
+      FFI_Close_Config_File;
+
+      if Parse_Ok and then Is_Valid_Server_Config (New_Cfg) then
+         Cfg       := New_Cfg;
+         Bind_Addr := New_Bind;
+         Has_Bind  := Saw_Bind;
+         Has_Port  := Saw_Port;
+         Ok        := True;
+      else
+         Ok := False;
       end if;
    end Load_Server_App_Config;
 
    procedure Install_Signal_Handlers is
    begin
-      C_Install_Signals (1);
+      FFI_Install_Signals (Reset_Flags => True);
    end Install_Signal_Handlers;
+
+   procedure Unmask_Coordinator_Signals is
+   begin
+      FFI_Install_Signals (Reset_Flags => False);
+   end Unmask_Coordinator_Signals;
 
    procedure Check_Shutdown_Requested (Shutdown : out Boolean) is
    begin
-      Shutdown := (C_Check_Shutdown /= 0);
+      FFI_Check_Shutdown (Shutdown);
    end Check_Shutdown_Requested;
 
    procedure Check_Reload_Requested (Reload : out Boolean) is
    begin
-      Reload := (C_Take_Reload /= 0);
+      FFI_Take_Reload (Reload);
    end Check_Reload_Requested;
 
    procedure Random_Bytes_OS
      (Buf    : out Byte_Array;
       Status : out Status_Code)
    is
-      Rc : int;
    begin
-      Buf := [others => 0];
-      if Buf'Length > 0 then
-         Rc := C_Random_Bytes (Buf (Buf'First)'Address, int (Buf'Length));
-         if Rc /= 0 then
-            Buf    := [others => 0];
-            Status := IO_Error;
-            return;
-         end if;
-      end if;
-      Status := Ok;
+      FFI_Random_Bytes (Buf, Status);
    end Random_Bytes_OS;
 
    procedure Monotonic_Time_Ms (Now_Ms : out U64) is
    begin
-      Now_Ms := U64 (C_Monotonic_Ms);
+      FFI_Monotonic_Ms (Now_Ms);
    end Monotonic_Time_Ms;
 
    procedure Load_External_Cert
@@ -1061,63 +979,47 @@ package body Sparquic.Transport is
       Length : out Natural;
       Loaded : out Boolean)
    is
+      Val_Buf    : CLI_Arg_Buffer;
+      Val_Len    : CLI_Arg_Len_Type;
+      Found_Flag : Boolean;
+      Valid_Val  : Boolean;
    begin
       Buf    := [others => 0];
       Length := 0;
       Loaded := False;
-      for I in 1 .. Ada.Command_Line.Argument_Count - 1 loop
-         if Ada.Command_Line.Argument (I) = "--cert" then
-            declare
-               Path_C : Interfaces.C.Strings.chars_ptr :=
-                 Interfaces.C.Strings.New_String (Ada.Command_Line.Argument (I + 1));
-               Out_L  : aliased int := 0;
-               Rc     : int;
-            begin
-               Rc := C_Load_Cert_File
-                 (Path_C, Buf (Buf'First)'Address, int (Buf'Length), Out_L'Address);
-               Interfaces.C.Strings.Free (Path_C);
-               if Rc = 0 and then Out_L > 0 and then Natural (Out_L) <= Buf'Length then
-                  Length := Natural (Out_L);
-                  Loaded := True;
-               end if;
-            end;
-            return;
-         end if;
-      end loop;
+      Find_Flag_Value ("--cert", Val_Buf, Val_Len, Found_Flag, Valid_Val);
+      if Found_Flag and then Valid_Val and then Val_Len > 0 then
+         FFI_Load_Cert_Path (Val_Buf (1 .. Val_Len), Buf, Length, Loaded);
+      end if;
    end Load_External_Cert;
 
    procedure Load_External_Key
      (Seed   : out Byte_Array;
       Loaded : out Boolean)
    is
+      Val_Buf    : CLI_Arg_Buffer;
+      Val_Len    : CLI_Arg_Len_Type;
+      Found_Flag : Boolean;
+      Valid_Val  : Boolean;
    begin
       Seed   := [others => 0];
       Loaded := False;
-      for I in 1 .. Ada.Command_Line.Argument_Count - 1 loop
-         if Ada.Command_Line.Argument (I) = "--key" then
-            declare
-               Path_C : Interfaces.C.Strings.chars_ptr :=
-                 Interfaces.C.Strings.New_String (Ada.Command_Line.Argument (I + 1));
-               Rc     : int;
-            begin
-               Rc := C_Load_Key_File (Path_C, Seed (Seed'First)'Address);
-               Interfaces.C.Strings.Free (Path_C);
-               Loaded := (Rc = 0);
-            end;
-            return;
-         end if;
-      end loop;
+      Find_Flag_Value ("--key", Val_Buf, Val_Len, Found_Flag, Valid_Val);
+      if Found_Flag and then Valid_Val and then Val_Len > 0 then
+         FFI_Load_Key_Path (Val_Buf (1 .. Val_Len), Seed, Loaded);
+      end if;
    end Load_External_Key;
 
    function CLI_Has_WWW return Boolean is
+      N : constant Natural := FFI_Arg_Count;
    begin
-      for I in 1 .. Ada.Command_Line.Argument_Count - 1 loop
-         if Ada.Command_Line.Argument (I) = "--www"
-           and then Ada.Command_Line.Argument (I + 1)'Length > 0
-         then
-            return True;
-         end if;
-      end loop;
+      if N >= 2 then
+         for I in 1 .. N - 1 loop
+            if Arg_Equals (I, "--www") then
+               return FFI_Arg_Is_Nonempty (I + 1);
+            end if;
+         end loop;
+      end if;
       return False;
    end CLI_Has_WWW;
 
@@ -1130,7 +1032,10 @@ package body Sparquic.Transport is
       Total_Size  : out U64;
       Found       : out Boolean)
    is
-      Dummy_Rel : aliased constant Byte := 0;
+      Root_Buf   : CLI_Arg_Buffer;
+      Root_Len   : CLI_Arg_Len_Type;
+      Found_Flag : Boolean;
+      Valid_Val  : Boolean;
    begin
       Buf        := [others => 0];
       Bytes_Read := 0;
@@ -1139,37 +1044,18 @@ package body Sparquic.Transport is
       if Path_Len = 0 then
          return;
       end if;
-      for I in 1 .. Ada.Command_Line.Argument_Count - 1 loop
-         if Ada.Command_Line.Argument (I) = "--www" then
-            declare
-               Root_C : Interfaces.C.Strings.chars_ptr :=
-                 Interfaces.C.Strings.New_String (Ada.Command_Line.Argument (I + 1));
-               Out_R  : aliased int := 0;
-               Out_T  : aliased Interfaces.Unsigned_64 := 0;
-               Rel_A  : constant System.Address :=
-                 (if Rel_Path'Length > 0 then Rel_Path (Rel_Path'First)'Address
-                  else Dummy_Rel'Address);
-               Rc     : int;
-            begin
-               Rc := C_Read_WWW_File
-                 (WWW_Root  => Root_C,
-                  Rel_Path  => Rel_A,
-                  Path_Len  => int (Path_Len),
-                  Offset    => Interfaces.Unsigned_64 (File_Offset),
-                  Out_Buf   => Buf (Buf'First)'Address,
-                  Max_Len   => int (Buf'Length),
-                  Out_Read  => Out_R'Address,
-                  Out_Total => Out_T'Address);
-               Interfaces.C.Strings.Free (Root_C);
-               if Rc = 0 and then Out_R >= 0 and then Natural (Out_R) <= Buf'Length then
-                  Bytes_Read := Natural (Out_R);
-                  Total_Size := U64 (Out_T);
-                  Found      := True;
-               end if;
-            end;
-            return;
-         end if;
-      end loop;
+      Find_Flag_Value ("--www", Root_Buf, Root_Len, Found_Flag, Valid_Val);
+      if Found_Flag and then Valid_Val and then Root_Len > 0 then
+         FFI_Read_WWW_Path
+           (Root_Path   => Root_Buf (1 .. Root_Len),
+            Rel_Path    => Rel_Path,
+            Path_Len    => Path_Len,
+            File_Offset => File_Offset,
+            Buf         => Buf,
+            Bytes_Read  => Bytes_Read,
+            Total_Size  => Total_Size,
+            Found       => Found);
+      end if;
    end Read_WWW_File_Chunk;
 
    procedure Load_External_Any_Key
@@ -1179,42 +1065,21 @@ package body Sparquic.Transport is
       Key_Kind : out Natural;
       Loaded   : out Boolean)
    is
+      Val_Buf    : CLI_Arg_Buffer;
+      Val_Len    : CLI_Arg_Len_Type;
+      Found_Flag : Boolean;
+      Valid_Val  : Boolean;
    begin
       Seed     := [others => 0];
       RSA_DER  := [others => 0];
       RSA_Len  := 0;
       Key_Kind := 0;
       Loaded   := False;
-      for I in 1 .. Ada.Command_Line.Argument_Count - 1 loop
-         if Ada.Command_Line.Argument (I) = "--key" then
-            declare
-               Path_C : Interfaces.C.Strings.chars_ptr :=
-                 Interfaces.C.Strings.New_String (Ada.Command_Line.Argument (I + 1));
-               Out_RL : aliased int := 0;
-               Out_K  : aliased int := 0;
-               Rc     : int;
-            begin
-               Rc := C_Load_Any_Key_File
-                 (Path_C,
-                  Seed (Seed'First)'Address,
-                  RSA_DER (RSA_DER'First)'Address,
-                  int (RSA_DER'Length),
-                  Out_RL'Address,
-                  Out_K'Address);
-               Interfaces.C.Strings.Free (Path_C);
-               if Rc = 0
-                 and then Out_K in 1 .. 3
-                 and then Out_RL >= 0
-                 and then Natural (Out_RL) <= RSA_DER'Length
-               then
-                  RSA_Len  := Natural (Out_RL);
-                  Key_Kind := Natural (Out_K);
-                  Loaded   := True;
-               end if;
-            end;
-            return;
-         end if;
-      end loop;
+      Find_Flag_Value ("--key", Val_Buf, Val_Len, Found_Flag, Valid_Val);
+      if Found_Flag and then Valid_Val and then Val_Len > 0 then
+         FFI_Load_Any_Key_Path
+           (Val_Buf (1 .. Val_Len), Seed, RSA_DER, RSA_Len, Key_Kind, Loaded);
+      end if;
    end Load_External_Any_Key;
 
    procedure Load_External_OCSP
@@ -1222,29 +1087,18 @@ package body Sparquic.Transport is
       Length : out Natural;
       Loaded : out Boolean)
    is
+      Val_Buf    : CLI_Arg_Buffer;
+      Val_Len    : CLI_Arg_Len_Type;
+      Found_Flag : Boolean;
+      Valid_Val  : Boolean;
    begin
       Buf    := [others => 0];
       Length := 0;
       Loaded := False;
-      for I in 1 .. Ada.Command_Line.Argument_Count - 1 loop
-         if Ada.Command_Line.Argument (I) = "--ocsp" then
-            declare
-               Path_C : Interfaces.C.Strings.chars_ptr :=
-                 Interfaces.C.Strings.New_String (Ada.Command_Line.Argument (I + 1));
-               Out_L  : aliased int := 0;
-               Rc     : int;
-            begin
-               Rc := C_Load_Raw_File
-                 (Path_C, Buf (Buf'First)'Address, int (Buf'Length), Out_L'Address);
-               Interfaces.C.Strings.Free (Path_C);
-               if Rc = 0 and then Out_L > 0 and then Natural (Out_L) <= Buf'Length then
-                  Length := Natural (Out_L);
-                  Loaded := True;
-               end if;
-            end;
-            return;
-         end if;
-      end loop;
+      Find_Flag_Value ("--ocsp", Val_Buf, Val_Len, Found_Flag, Valid_Val);
+      if Found_Flag and then Valid_Val and then Val_Len > 0 then
+         FFI_Load_Raw_Path (Val_Buf (1 .. Val_Len), Buf, Length, Loaded);
+      end if;
    end Load_External_OCSP;
 
    procedure Load_External_Client_CA
@@ -1252,29 +1106,18 @@ package body Sparquic.Transport is
       Length : out Natural;
       Loaded : out Boolean)
    is
+      Val_Buf    : CLI_Arg_Buffer;
+      Val_Len    : CLI_Arg_Len_Type;
+      Found_Flag : Boolean;
+      Valid_Val  : Boolean;
    begin
       Buf    := [others => 0];
       Length := 0;
       Loaded := False;
-      for I in 1 .. Ada.Command_Line.Argument_Count - 1 loop
-         if Ada.Command_Line.Argument (I) = "--mtls-ca" then
-            declare
-               Path_C : Interfaces.C.Strings.chars_ptr :=
-                 Interfaces.C.Strings.New_String (Ada.Command_Line.Argument (I + 1));
-               Out_L  : aliased int := 0;
-               Rc     : int;
-            begin
-               Rc := C_Load_Cert_File
-                 (Path_C, Buf (Buf'First)'Address, int (Buf'Length), Out_L'Address);
-               Interfaces.C.Strings.Free (Path_C);
-               if Rc = 0 and then Out_L > 0 and then Natural (Out_L) <= Buf'Length then
-                  Length := Natural (Out_L);
-                  Loaded := True;
-               end if;
-            end;
-            return;
-         end if;
-      end loop;
+      Find_Flag_Value ("--mtls-ca", Val_Buf, Val_Len, Found_Flag, Valid_Val);
+      if Found_Flag and then Valid_Val and then Val_Len > 0 then
+         FFI_Load_Cert_Path (Val_Buf (1 .. Val_Len), Buf, Length, Loaded);
+      end if;
    end Load_External_Client_CA;
 
    procedure Load_SNI_Entry
@@ -1289,7 +1132,11 @@ package body Sparquic.Transport is
       Key_Kind  : out Natural;
       Loaded    : out Boolean)
    is
-      Seen : Natural := 0;
+      N        : constant Natural := FFI_Arg_Count;
+      Seen     : Natural := 0;
+      Spec_Buf : CLI_Arg_Buffer;
+      Spec_Len : CLI_Arg_Len_Type;
+      Trunc    : Boolean;
    begin
       Host_Buf := [others => 0];
       Host_Len := 0;
@@ -1301,86 +1148,82 @@ package body Sparquic.Transport is
       Key_Kind := 0;
       Loaded   := False;
 
-      for I in 1 .. Ada.Command_Line.Argument_Count - 1 loop
-         if Ada.Command_Line.Argument (I) = "--sni" then
+      if N < 2 then
+         return;
+      end if;
+
+      for I in 1 .. N - 1 loop
+         pragma Loop_Invariant (Seen < Entry_Idx);
+         if Arg_Equals (I, "--sni") then
             Seen := Seen + 1;
             if Seen = Entry_Idx then
-               declare
-                  Spec : constant String := Ada.Command_Line.Argument (I + 1);
-                  C1   : Natural := 0;
-                  C2   : Natural := 0;
-               begin
-                  for K in Spec'Range loop
-                     if Spec (K) = ':' then
-                        if C1 = 0 then
-                           C1 := K;
-                        elsif C2 = 0 then
-                           C2 := K;
-                           exit;
+               FFI_Get_Arg (I + 1, Spec_Buf, Spec_Len, Trunc);
+               if not Trunc and then Spec_Len >= 5 then
+                  declare
+                     C1 : Natural := 0;
+                     C2 : Natural := 0;
+                  begin
+                     for K in 1 .. Spec_Len loop
+                        pragma Loop_Invariant
+                          (C1 <= Spec_Len and then C2 <= Spec_Len
+                           and then (if C2 > 0 then C1 > 0 and then C2 > C1));
+                        if Spec_Buf (K) = ':' then
+                           if C1 = 0 then
+                              C1 := K;
+                           elsif C2 = 0 then
+                              C2 := K;
+                              exit;
+                           end if;
                         end if;
+                     end loop;
+
+                     if C1 >= 2
+                       and then C1 - 1 <= 128
+                       and then C2 >= C1 + 2
+                       and then C2 < Spec_Len
+                     then
+                        declare
+                           HLen    : constant Positive := C1 - 1;
+                           Cert_Ok : Boolean;
+                           Key_Ok  : Boolean;
+                           CL      : Natural;
+                           RL      : Natural;
+                           KK      : Natural;
+                        begin
+                           for H in 1 .. HLen loop
+                              declare
+                                 Ch : constant Character := Spec_Buf (H);
+                              begin
+                                 if Ch in 'A' .. 'Z' then
+                                    Host_Buf (H) := Byte (Character'Pos (Ch) + 32);
+                                 else
+                                    Host_Buf (H) := Byte (Character'Pos (Ch));
+                                 end if;
+                              end;
+                           end loop;
+
+                           FFI_Load_Cert_Path
+                             (Spec_Buf (C1 + 1 .. C2 - 1), Cert_Buf, CL, Cert_Ok);
+                           FFI_Load_Any_Key_Path
+                             (Spec_Buf (C2 + 1 .. Spec_Len),
+                              Seed, RSA_DER, RL, KK, Key_Ok);
+
+                           if Cert_Ok and then Key_Ok then
+                              Host_Len := HLen;
+                              Cert_Len := CL;
+                              RSA_Len  := RL;
+                              Key_Kind := KK;
+                              Loaded   := True;
+                           else
+                              Host_Buf := [others => 0];
+                              Cert_Buf := [others => 0];
+                              Seed     := [others => 0];
+                              RSA_DER  := [others => 0];
+                           end if;
+                        end;
                      end if;
-                  end loop;
-
-                  if C1 > Spec'First
-                    and then C2 > C1 + 1
-                    and then C2 < Spec'Last
-                    and then C1 - Spec'First <= 128
-                  then
-                     declare
-                        HLen   : constant Positive := C1 - Spec'First;
-                        Cert_P : Interfaces.C.Strings.chars_ptr :=
-                          Interfaces.C.Strings.New_String (Spec (C1 + 1 .. C2 - 1));
-                        Key_P  : Interfaces.C.Strings.chars_ptr :=
-                          Interfaces.C.Strings.New_String (Spec (C2 + 1 .. Spec'Last));
-                        Out_CL : aliased int := 0;
-                        Out_RL : aliased int := 0;
-                        Out_KK : aliased int := 0;
-                        Rc_C   : int;
-                        Rc_K   : int;
-                     begin
-                        for H in 1 .. HLen loop
-                           declare
-                              Ch : constant Character := Spec (Spec'First + H - 1);
-                           begin
-                              if Ch in 'A' .. 'Z' then
-                                 Host_Buf (H) := Byte (Character'Pos (Ch) + 32);
-                              else
-                                 Host_Buf (H) := Byte (Character'Pos (Ch));
-                              end if;
-                           end;
-                        end loop;
-                        Rc_C := C_Load_Cert_File
-                          (Cert_P, Cert_Buf (Cert_Buf'First)'Address,
-                           int (Cert_Buf'Length), Out_CL'Address);
-                        Rc_K := C_Load_Any_Key_File
-                          (Key_P, Seed (Seed'First)'Address,
-                           RSA_DER (RSA_DER'First)'Address, int (RSA_DER'Length),
-                           Out_RL'Address, Out_KK'Address);
-                        Interfaces.C.Strings.Free (Cert_P);
-                        Interfaces.C.Strings.Free (Key_P);
-
-                        if Rc_C = 0
-                          and then Rc_K = 0
-                          and then Out_CL > 0
-                          and then Natural (Out_CL) <= Cert_Buf'Length
-                          and then Out_KK in 1 .. 3
-                          and then Out_RL >= 0
-                          and then Natural (Out_RL) <= RSA_DER'Length
-                        then
-                           Host_Len := HLen;
-                           Cert_Len := Natural (Out_CL);
-                           RSA_Len  := Natural (Out_RL);
-                           Key_Kind := Natural (Out_KK);
-                           Loaded   := True;
-                        else
-                           Host_Buf := [others => 0];
-                           Cert_Buf := [others => 0];
-                           Seed     := [others => 0];
-                           RSA_DER  := [others => 0];
-                        end if;
-                     end;
-                  end if;
-               end;
+                  end;
+               end if;
                return;
             end if;
          end if;

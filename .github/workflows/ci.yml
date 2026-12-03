@@ -33,7 +33,7 @@ jobs:
             units: "sparquic-ed25519.adb sparquic-ecdsa_p256.adb sparquic-crypto.adb sparquic-initial_packet.adb sparquic-protected_packet.adb sparquic-tls13.adb sparquic-qpack.adb sparquic-http3.adb quic_client_main.adb"
           - shard_id: 3
             shard_name: stream-recovery-pools
-            units: "sparquic-stream.adb sparquic-recovery.adb sparquic-hs_pool.adb sparquic-server_state.adb sparquic-worker_pool.adb quic_server_main.adb"
+            units: "sparquic-stream.adb sparquic-recovery.adb sparquic-hs_pool.adb sparquic-server_state.ads sparquic-worker_pool.adb quic_server_main.adb"
           - shard_id: 4
             shard_name: connection-engine
             units: "sparquic-connection.adb"
@@ -89,7 +89,7 @@ jobs:
             "sparquic-initial_packet.adb sparquic-protected_packet.adb sparquic-tls13.adb "
             "sparquic-qpack.adb sparquic-http3.adb quic_client_main.adb "
             "sparquic-stream.adb sparquic-recovery.adb sparquic-hs_pool.adb "
-            "sparquic-server_state.adb sparquic-worker_pool.adb quic_server_main.adb "
+            "sparquic-server_state.ads sparquic-worker_pool.adb quic_server_main.adb "
             "sparquic-connection.adb sparquic-server_engine.adb"
           ).split())
           all_u = []

@@ -9,6 +9,7 @@ with Sparquic.X25519;           use Sparquic.X25519;
 with Sparquic.TLS13;            use Sparquic.TLS13;
 with Sparquic.HTTP3;            use Sparquic.HTTP3;
 with Sparquic.HW_Crypto;        use Sparquic.HW_Crypto;
+with Sparquic.Transport;        use Sparquic.Transport;
 
 package body Sparquic.Server_Engine with
   SPARK_Mode => On

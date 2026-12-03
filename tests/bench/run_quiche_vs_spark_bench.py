@@ -226,7 +226,7 @@ def run_one_case(engine: str, workers: int, workload: dict, env_files: dict, tmp
     if workload.get("www"):
         cmd += ["--www", env_files["www"]]
     if workload.get("retry"):
-        cmd += ["--force-retry" if engine == "sparquic" else "--retry"]
+        cmd += ["--retry"]
     if workload.get("mtls"):
         cmd += ["--mtls-ca", env_files["cli_root"]]
 

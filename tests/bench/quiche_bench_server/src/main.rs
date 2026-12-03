@@ -173,10 +173,10 @@ fn build_quiche_config(opts: &ServerOpts) -> quiche::Config {
     config.set_max_idle_timeout(30_000);
     config.set_max_recv_udp_payload_size(MAX_DATAGRAM_SIZE);
     config.set_max_send_udp_payload_size(MAX_DATAGRAM_SIZE);
-    config.set_initial_max_data(2_097_152);
-    config.set_initial_max_stream_data_bidi_local(262_144);
-    config.set_initial_max_stream_data_bidi_remote(262_144);
-    config.set_initial_max_stream_data_uni(262_144);
+    config.set_initial_max_data(4_194_304);
+    config.set_initial_max_stream_data_bidi_local(524_288);
+    config.set_initial_max_stream_data_bidi_remote(524_288);
+    config.set_initial_max_stream_data_uni(524_288);
     config.set_initial_max_streams_bidi(100);
     config.set_initial_max_streams_uni(100);
     config.set_ack_delay_exponent(3);
@@ -296,7 +296,7 @@ fn flush_h3_writable(client: &mut Client, stream_id: u64) {
                     return;
                 }
             }
-            Err(quiche::h3::Error::StreamBlocked) => return,
+            Err(quiche::h3::Error::StreamBlocked) | Err(quiche::h3::Error::Done) => return,
             Err(_) => {
                 client.h3_partials.remove(&stream_id);
                 return;
@@ -315,7 +315,7 @@ fn flush_h3_writable(client: &mut Client, stream_id: u64) {
                     return;
                 }
             }
-            Err(quiche::h3::Error::Done) => return,
+            Err(quiche::h3::Error::Done) | Err(quiche::h3::Error::StreamBlocked) => return,
             Err(_) => {
                 client.h3_partials.remove(&stream_id);
                 return;
@@ -358,7 +358,7 @@ fn queue_h3_response(
                         },
                     );
                 }
-                Err(quiche::h3::Error::Done) => {
+                Err(quiche::h3::Error::Done) | Err(quiche::h3::Error::StreamBlocked) => {
                     client.h3_partials.insert(
                         stream_id,
                         PartialStream {
@@ -372,7 +372,7 @@ fn queue_h3_response(
                 Err(_) => {}
             }
         }
-        Err(quiche::h3::Error::StreamBlocked) => {
+        Err(quiche::h3::Error::StreamBlocked) | Err(quiche::h3::Error::Done) => {
             client.h3_partials.insert(
                 stream_id,
                 PartialStream {
@@ -413,7 +413,8 @@ fn handle_h3_headers(
         );
         return;
     }
-    if method == b"POST" || method == b"PUT" || has_body {
+    if method == b"POST" || method == b"PUT" {
+        let _ = has_body;
         client.h3_post_bodies.insert(stream_id, Vec::new());
         return;
     }
@@ -651,9 +652,11 @@ impl ShardEngine {
 
         match client.is_h3 {
             Some(true) => {
-                let writable: Vec<u64> = client.conn.writable().collect();
-                for sid in writable {
-                    flush_h3_writable(client, sid);
+                if !client.h3_partials.is_empty() {
+                    let sids: Vec<u64> = client.h3_partials.keys().copied().collect();
+                    for sid in sids {
+                        flush_h3_writable(client, sid);
+                    }
                 }
                 loop {
                     let h3 = client.http3_conn.as_mut().unwrap();
@@ -724,13 +727,11 @@ impl ShardEngine {
         }
     }
 
-    fn flush_dirty_and_timers(&mut self, timed_out: bool, tx_sock: &StdUdpSocket) -> Option<Duration> {
-        if timed_out {
-            for (cid, c) in self.clients.iter_mut() {
-                if c.conn.timeout() == Some(Duration::ZERO) {
-                    c.conn.on_timeout();
-                    self.dirty.insert(cid.clone());
-                }
+    fn flush_dirty_and_timers(&mut self, _timed_out: bool, tx_sock: &StdUdpSocket) -> Option<Duration> {
+        for (cid, c) in self.clients.iter_mut() {
+            if c.conn.timeout() == Some(Duration::ZERO) {
+                c.conn.on_timeout();
+                self.dirty.insert(cid.clone());
             }
         }
 
@@ -738,8 +739,8 @@ impl ShardEngine {
         for cid in self.dirty.drain() {
             if let Some(client) = self.clients.get_mut(&cid) {
                 if client.is_h3 == Some(true) && !client.h3_partials.is_empty() {
-                    let writable: Vec<u64> = client.conn.writable().collect();
-                    for sid in writable {
+                    let sids: Vec<u64> = client.h3_partials.keys().copied().collect();
+                    for sid in sids {
                         flush_h3_writable(client, sid);
                     }
                 } else if client.is_h3 == Some(false) && !client.raw_streams.is_empty() {

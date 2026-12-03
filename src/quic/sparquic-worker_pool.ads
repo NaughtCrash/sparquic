@@ -2,12 +2,32 @@ pragma SPARK_Mode (On);
 
 with Sparquic.App_Config;    use Sparquic.App_Config;
 with Sparquic.Connection;    use Sparquic.Connection;
-with Sparquic.Transport;     use Sparquic.Transport;
+with Sparquic.OS_FFI;        use Sparquic.OS_FFI;
 with Sparquic.Server_Engine; use Sparquic.Server_Engine;
+with Sparquic.Server_State;  use Sparquic.Server_State;
 
---  SPARK-verified contract for multi-core sharded QUIC worker execution.
---  Each worker task exclusively owns one disjoint Shard_State in Server_State.Shards.
-package Sparquic.Worker_Pool is
+pragma Elaborate_All (Sparquic.Connection);
+pragma Elaborate_All (Sparquic.OS_FFI);
+
+--  100% SPARK_Mode (On) Jorvik multi-core sharded QUIC worker pool.
+--  * Protected batched mailboxes (Inbound_Ring_1..4), worker lifecycle barriers
+--    (Ctrl_2..4), and generation-counted config broadcast (Shared_Config_Box).
+--  * Zero-lock hot packet path: Worker 1 owns (Shard_1, Conns_1) and library-level
+--    Jorvik tasks Worker_2..4 exclusively own (Shard_2..4, Conns_2..4).
+package Sparquic.Worker_Pool with
+  Abstract_State => (Pool_State with Synchronous),
+  Initializes    => Pool_State
+is
+
+   procedure Init_Worker_Shard
+     (S     : out Shard_State;
+      Conns : out Conn_Array;
+      ID    : Worker_Index;
+      Count : Worker_Index)
+   with
+     Global => null,
+     Post   => Is_Valid_Shard (S)
+       and then S.Table.High_Water = 0;
 
    procedure Maybe_Reclaim_Shard_Tail
      (S     : in out Shard_State;
@@ -23,7 +43,9 @@ package Sparquic.Worker_Pool is
       Poll_Timeout_Ms : Natural;
       Total_Metrics   : out Server_Metrics)
    with
-     Global => (In_Out => Network),
+     Global =>
+       (In_Out => (Network, Pool_State),
+        Output => (Shard_1, Conns_1)),
      Pre    => Num_Workers > 1
        and then Is_Valid_Server_Config (Cfg.App_Cfg)
        and then Cfg.TLS_Cfg.Cert_Len > 0

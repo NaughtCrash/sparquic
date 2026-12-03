@@ -2,13 +2,10 @@ pragma SPARK_Mode (On);
 
 with Sparquic.Types;      use Sparquic.Types;
 with Sparquic.App_Config; use Sparquic.App_Config;
+with Sparquic.OS_FFI;     use Sparquic.OS_FFI;
 
-package Sparquic.Transport with
-  Abstract_State =>
-    (Network with External =>
-       (Async_Readers, Async_Writers, Effective_Reads, Effective_Writes)),
-  Initializes => Network
-is
+package Sparquic.Transport is
+
    --  Bind an IPv4 or IPv6 UDP socket to (Addr, Port) for the server.
    procedure Bind
      (Addr   : IP_Address;
@@ -53,6 +50,10 @@ is
      Global => (In_Out => Network),
      Pre    => Worker_ID <= 4;
 
+   --  Architecture-specific pause/yield hint for short bounded spin-wait loops.
+   procedure CPU_Relax with
+     Global => (In_Out => Network);
+
    --  Open an unbound IPv4 or IPv6 UDP socket for the client.
    procedure Open_Client
      (Family : Address_Family;
@@ -79,7 +80,7 @@ is
      Global => (In_Out => Network),
      Post   => (if Status /= Ok then Data.Length = 0);
 
-   --  Wait via kqueue(2) for socket readability up to Timeout_Ms (0 = immediate poll).
+   --  Wait via kqueue(2)/epoll for socket readability up to Timeout_Ms (0 = immediate poll).
    procedure Wait_Readable
      (Timeout_Ms : Natural;
       Readable   : out Boolean;
@@ -107,23 +108,6 @@ is
      Global => (In_Out => Network),
      Pre    => Data.Length > 0;
 
-   Max_TX_Batch : constant := 64;
-   subtype TX_Batch_Count is Natural range 0 .. Max_TX_Batch;
-   subtype TX_Batch_Index is Positive range 1 .. Max_TX_Batch;
-
-   type TX_Batch_Item is record
-      Dest   : Endpoint      := Null_Endpoint;
-      Pkt    : Datagram      := Empty_Datagram;
-      Tx_ECN : ECN_Codepoint := ECN_Not_ECT;
-   end record;
-
-   Empty_TX_Batch_Item : constant TX_Batch_Item :=
-     (Dest   => Null_Endpoint,
-      Pkt    => Empty_Datagram,
-      Tx_ECN => ECN_Not_ECT);
-
-   type TX_Batch_Array is array (TX_Batch_Index) of TX_Batch_Item;
-
    --  Send up to Max_TX_Batch UDP packets in a single batched C call.
    procedure Send_Batch_ECN
      (Items  : TX_Batch_Array;
@@ -132,23 +116,6 @@ is
    with
      Global => (In_Out => Network),
      Pre    => (for all I in 1 .. Count => Items (I).Pkt.Length > 0);
-
-   Max_RX_Batch : constant := 32;
-   subtype RX_Batch_Count is Natural range 0 .. Max_RX_Batch;
-   subtype RX_Batch_Index is Positive range 1 .. Max_RX_Batch;
-
-   type RX_Batch_Item is record
-      From   : Endpoint      := Null_Endpoint;
-      Pkt    : Datagram      := Empty_Datagram;
-      Rx_ECN : ECN_Codepoint := ECN_Not_ECT;
-   end record;
-
-   Empty_RX_Batch_Item : constant RX_Batch_Item :=
-     (From   => Null_Endpoint,
-      Pkt    => Empty_Datagram,
-      Rx_ECN => ECN_Not_ECT);
-
-   type RX_Batch_Array is array (RX_Batch_Index) of RX_Batch_Item;
 
    --  Drain up to Max_RX_Batch non-blocking UDP packets into Items in one C call.
    procedure Receive_Batch_ECN
@@ -230,6 +197,14 @@ is
    procedure Set_Process_Failure with
      Global => (In_Out => Network);
 
+   --  Flush standard streams and exit process immediately with Code (needed for Jorvik task pools).
+   procedure OS_Exit (Code : Natural) with
+     Global => (In_Out => Network);
+
+   --  Log an operational server status line via OS stdout.
+   procedure Log_Server_Line (Msg : String) with
+     Global => (In_Out => Network);
+
    --  Load optional client trust anchor (--ca <path>, PEM/DER) and expected hostname (--host <name>).
    procedure Load_Client_CA_Or_Pinned
      (Buf    : out Byte_Array;
@@ -254,7 +229,8 @@ is
      (Addr : out IP_Address;
       Port : out Port_Number)
    with
-     Global => null;
+     Global => null,
+     Pre    => not Addr'Constrained;
 
    --  Load optional external runtime config ("--config <file.properties>") without recompiling.
    --  Preserves Cfg unchanged if the file is absent or fails Is_Valid_Server_Config validation.
@@ -267,11 +243,15 @@ is
       Ok        : out Boolean)
    with
      Global => (In_Out => Network),
-     Pre    => Is_Valid_Server_Config (Cfg),
+     Pre    => Is_Valid_Server_Config (Cfg) and then not Bind_Addr'Constrained,
      Post   => Is_Valid_Server_Config (Cfg);
 
-   --  Install SIGINT/SIGTERM handlers for graceful server drain & shutdown.
+   --  Install SIGINT/SIGTERM/SIGHUP handlers for graceful server drain & shutdown.
    procedure Install_Signal_Handlers with
+     Global => (In_Out => Network);
+
+   --  Re-unmask SIGINT/SIGTERM/SIGHUP on coordinator thread without clearing pending flags.
+   procedure Unmask_Coordinator_Signals with
      Global => (In_Out => Network);
 
    --  Returns True once SIGINT or SIGTERM has been received.
@@ -282,7 +262,7 @@ is
    procedure Check_Reload_Requested (Reload : out Boolean) with
      Global => (In_Out => Network);
 
-   --  Fill Buf with cryptographically secure random bytes via kernel CSPRNG (arc4random_buf).
+   --  Fill Buf with cryptographically secure random bytes via kernel CSPRNG.
    procedure Random_Bytes_OS
      (Buf    : out Byte_Array;
       Status : out Status_Code)
@@ -294,7 +274,7 @@ is
    procedure Monotonic_Time_Ms (Now_Ms : out U64) with
      Global => (In_Out => Network);
 
-   --  Optionally load external DER certificate (--cert <path>, up to 2400B) and 32B Ed25519 seed.
+   --  Optionally load external DER certificate (--cert <path>) and 32B Ed25519 seed.
    procedure Load_External_Cert
      (Buf    : out Byte_Array;
       Length : out Natural;
