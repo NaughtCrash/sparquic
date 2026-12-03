@@ -57,17 +57,48 @@ package Sparquic.Types is
       V6     => Any_IPv6,
       Port   => 0);
 
+   --  Canonical normalization invariant for Flat_Endpoint:
+   --  the inactive address-family array is zeroed (Any_IPv6 for IPv4, Any_IPv4 for IPv6).
+   function Is_Normalized_Flat_Endpoint (F : Flat_Endpoint) return Boolean is
+     (case F.Family is
+         when IPv4 => F.V6 = Any_IPv6,
+         when IPv6 => F.V4 = Any_IPv4)
+   with Ghost, Global => null;
+
    function To_Endpoint (F : Flat_Endpoint) return Endpoint is
      (case F.Family is
          when IPv4 => (Addr => (Family => IPv4, V4 => F.V4), Port => F.Port),
          when IPv6 => (Addr => (Family => IPv6, V6 => F.V6), Port => F.Port))
-   with Inline;
+   with
+     Inline,
+     Global => null,
+     Post   => To_Endpoint'Result.Addr.Family = F.Family
+       and then To_Endpoint'Result.Port = F.Port
+       and then (if F.Family = IPv4
+                 then To_Endpoint'Result.Addr.V4 = F.V4
+                 else To_Endpoint'Result.Addr.V6 = F.V6);
 
    function From_Endpoint (E : Endpoint) return Flat_Endpoint is
      (case E.Addr.Family is
          when IPv4 => (Family => IPv4, V4 => E.Addr.V4, V6 => Any_IPv6, Port => E.Port),
          when IPv6 => (Family => IPv6, V4 => Any_IPv4, V6 => E.Addr.V6, Port => E.Port))
-   with Inline;
+   with
+     Inline,
+     Global => null,
+     Post   => Is_Normalized_Flat_Endpoint (From_Endpoint'Result)
+       and then From_Endpoint'Result.Family = E.Addr.Family
+       and then From_Endpoint'Result.Port = E.Port
+       and then To_Endpoint (From_Endpoint'Result) = E;
+
+   --  Round-trip corollary: normalizing via From_Endpoint(To_Endpoint(F)) is the
+   --  identity on normalized Flat_Endpoint values and zeroes only the unused family.
+   function Endpoints_Equivalent (F : Flat_Endpoint; E : Endpoint) return Boolean is
+     (To_Endpoint (F) = E
+      and then (Is_Normalized_Flat_Endpoint (F) = (F = From_Endpoint (E))))
+   with
+     Ghost,
+     Global => null,
+     Post   => (if To_Endpoint (F) = E then Endpoints_Equivalent'Result);
 
    --  1500 bytes accommodates RFC 9000's 1200-byte minimum QUIC Initial datagram
    Max_Datagram_Size     : constant := 1500;
@@ -120,24 +151,80 @@ package Sparquic.Types is
       ECN_CE);
 
    --  RFC 9000 Section 17.2: QUIC Long Header has Form bit (0x80) and Fixed bit (0x40) set.
+   --  Depends strictly on the first active payload byte (when Length >= 1), never on unused tail.
    function Is_QUIC_Long_Header (D : Datagram) return Boolean is
-     (D.Length >= 1 and then (D.Data (1) and 16#C0#) = 16#C0#);
+     (D.Length >= 1 and then (D.Data (1) and 16#C0#) = 16#C0#)
+   with
+     Global => null,
+     Post   => Is_QUIC_Long_Header'Result =
+                 (D.Length >= 1 and then D.Data (1) >= 16#C0#);
 
+   --  Monotonic saturating 64-bit addition with exact overflow-boundary semantics.
    function Saturating_Add (A, B : U64) return U64 is
-     (if U64'Last - A < B then U64'Last else A + B);
+     (if U64'Last - A < B then U64'Last else A + B)
+   with
+     Global         => null,
+     Contract_Cases =>
+       (B > U64'Last - A =>
+          Saturating_Add'Result = U64'Last
+          and then Saturating_Add'Result >= A
+          and then Saturating_Add'Result >= B,
+        others =>
+          Saturating_Add'Result = A + B
+          and then Saturating_Add'Result - A = B
+          and then Saturating_Add'Result >= A
+          and then Saturating_Add'Result >= B);
 
-   --  Specification predicate: D's active bytes match ASCII string S byte-for-byte.
+   --  Distinguishes valid active payload bytes (1 .. D.Length) from the unused
+   --  buffer tail (D.Length + 1 .. Max_Datagram_Size). Performance-sensitive
+   --  receive paths need only initialize 1 .. D.Length; deterministic builders
+   --  that zero-fill establish Has_Zero_Unused_Tail (D).
+   function Has_Zero_Unused_Tail (D : Datagram) return Boolean is
+     (for all I in D.Length + 1 .. Max_Datagram_Size => D.Data (I) = 0)
+   with Ghost, Global => null;
+
+   --  Byte-slice logical equality over explicit active lengths, ignoring unused tails.
+   function Payload_Slice_Equal
+     (A     : Byte_Array;
+      A_Len : Natural;
+      B     : Byte_Array;
+      B_Len : Natural) return Boolean
+   is
+     (A_Len = B_Len
+      and then (for all I in 0 .. A_Len - 1 =>
+                  A (A'First + I) = B (B'First + I)))
+   with
+     Ghost,
+     Global => null,
+     Pre    => A_Len <= A'Length
+       and then B_Len <= B'Length
+       and then (A_Len = 0 or else A'First <= Positive'Last - (A_Len - 1))
+       and then (B_Len = 0 or else B'First <= Positive'Last - (B_Len - 1));
+
+   --  Specification predicate: D's active bytes (1 .. D.Length) match ASCII string S
+   --  byte-for-byte, independent of D.Data (D.Length + 1 .. Max_Datagram_Size).
    function Matches_String (D : Datagram; S : String) return Boolean is
      (D.Length = S'Length
       and then
         (for all I in 0 .. S'Length - 1 =>
            D.Data (1 + I) = Byte (Character'Pos (S (S'First + I)))))
    with
-     Pre => S'Length <= Max_Datagram_Size;
+     Global => null,
+     Pre    => S'Length <= Max_Datagram_Size;
 
-   --  Specification predicate: byte-for-byte equality on active datagram payloads.
+   --  Specification predicate: logical payload equality on active bytes (1 .. Length),
+   --  independent of any uninitialized or nonzero bytes in the unused buffer tail.
    function Datagrams_Equal (A, B : Datagram) return Boolean is
      (A.Length = B.Length
-      and then (for all I in 1 .. A.Length => A.Data (I) = B.Data (I)));
+      and then (for all I in 1 .. A.Length => A.Data (I) = B.Data (I)))
+   with
+     Global => null,
+     Post   => Datagrams_Equal'Result =
+                 Payload_Slice_Equal (A.Data, A.Length, B.Data, B.Length)
+       and then (if A = B then Datagrams_Equal'Result)
+       and then (if Datagrams_Equal'Result
+                    and then Has_Zero_Unused_Tail (A)
+                    and then Has_Zero_Unused_Tail (B)
+                 then A = B);
 
 end Sparquic.Types;

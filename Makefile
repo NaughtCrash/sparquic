@@ -30,6 +30,9 @@ ifeq ($(OPENSSL_INC),)
   ifneq ($(wildcard /opt/homebrew/opt/openssl@3/include),)
     OPENSSL_INC := /opt/homebrew/opt/openssl@3/include
     OPENSSL_LIB := /opt/homebrew/opt/openssl@3/lib
+  else ifneq ($(wildcard /ucrt64/include/openssl),)
+    OPENSSL_INC := /ucrt64/include
+    OPENSSL_LIB := /ucrt64/lib
   else
     OPENSSL_PC_INC := $(shell pkg-config --variable=includedir openssl 2>/dev/null)
     OPENSSL_PC_LIB := $(shell pkg-config --variable=libdir openssl 2>/dev/null)

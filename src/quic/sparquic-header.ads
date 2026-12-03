@@ -54,7 +54,10 @@ package Sparquic.Header is
             when Initial   => 16#10#,
             when Zero_RTT  => 16#20#,
             when Handshake => 16#30#)
-      else Packet_Type_Bits (T));
+      else Packet_Type_Bits (T))
+   with
+     Global => null,
+     Post   => (Packet_Type_Bits_Ver'Result and 16#CF#) = 0;
 
    function Bits_To_Packet_Type_Ver (B : Byte; Version : U32) return Long_Packet_Type is
      (if Version = QUIC_Version_2 then
@@ -63,7 +66,9 @@ package Sparquic.Header is
             when 1      => Initial,
             when 2      => Zero_RTT,
             when others => Handshake)
-      else Bits_To_Packet_Type (B));
+      else Bits_To_Packet_Type (B))
+   with
+     Global => null;
 
    type Long_Header_Info is record
       Packet_Type   : Long_Packet_Type := Initial;
@@ -210,15 +215,61 @@ package Sparquic.Header is
       Consumed : out Natural;
       Status   : out Status_Code)
    with
-     Pre  => Buf'First = 1
+     Global         => null,
+     Pre            => Buf'First = 1
        and then Buf'Length <= Max_Datagram_Size
        and then Limit <= Buf'Last,
-     Post => (if Status = Ok then
-                Consumed = Long_Header_Size (Info)
-                and then Offset <= Limit
-                and then Consumed <= Limit - Offset + 1
-              else
-                Consumed = 0 and then Info = Empty_Long_Header);
+     Contract_Cases =>
+       (Offset > Limit or else Limit - Offset + 1 < 7 =>
+          Status = Buffer_Too_Small and then Consumed = 0 and then Info = Empty_Long_Header,
+        Offset <= Limit
+          and then Limit - Offset + 1 >= 7
+          and then (Buf (Offset) and 16#80#) /= 16#80# =>
+          Status = Invalid_Header and then Consumed = 0 and then Info = Empty_Long_Header,
+        Offset <= Limit
+          and then Limit - Offset + 1 >= 7
+          and then (Buf (Offset) and 16#80#) = 16#80#
+          and then Natural (Buf (Offset + 5)) > Max_CID_Length =>
+          Status = Invalid_Length and then Consumed = 0 and then Info = Empty_Long_Header,
+        Offset <= Limit
+          and then Limit - Offset + 1 >= 7
+          and then (Buf (Offset) and 16#80#) = 16#80#
+          and then Natural (Buf (Offset + 5)) <= Max_CID_Length
+          and then Limit - Offset + 1 < 7 + Natural (Buf (Offset + 5)) =>
+          Status = Buffer_Too_Small and then Consumed = 0 and then Info = Empty_Long_Header,
+        Offset <= Limit
+          and then Limit - Offset + 1 >= 7
+          and then (Buf (Offset) and 16#80#) = 16#80#
+          and then Natural (Buf (Offset + 5)) <= Max_CID_Length
+          and then Limit - Offset + 1 >= 7 + Natural (Buf (Offset + 5))
+          and then Natural (Buf (Offset + 6 + Natural (Buf (Offset + 5)))) > Max_CID_Length =>
+          Status = Invalid_Length and then Consumed = 0 and then Info = Empty_Long_Header,
+        Offset <= Limit
+          and then Limit - Offset + 1 >= 7
+          and then (Buf (Offset) and 16#80#) = 16#80#
+          and then Natural (Buf (Offset + 5)) <= Max_CID_Length
+          and then Limit - Offset + 1 >= 7 + Natural (Buf (Offset + 5))
+          and then Natural (Buf (Offset + 6 + Natural (Buf (Offset + 5)))) <= Max_CID_Length
+          and then Limit - Offset + 1 <
+                   7 + Natural (Buf (Offset + 5))
+                     + Natural (Buf (Offset + 6 + Natural (Buf (Offset + 5)))) =>
+          Status = Buffer_Too_Small and then Consumed = 0 and then Info = Empty_Long_Header,
+        others =>
+          Status = Ok
+          and then Consumed = Long_Header_Size (Info)
+          and then Offset + Consumed - 1 <= Limit
+          and then Info.Packet_Type = Bits_To_Packet_Type_Ver (Buf (Offset), Info.Version)
+          and then Info.Type_Specific = (Buf (Offset) and 16#0F#)
+          and then Info.Version =
+                   Decode_U32_BE
+                     (Buf (Offset + 1), Buf (Offset + 2),
+                      Buf (Offset + 3), Buf (Offset + 4))
+          and then Info.DCID.Length = Natural (Buf (Offset + 5))
+          and then (for all I in 1 .. Info.DCID.Length =>
+                      Info.DCID.Data (I) = Buf (Offset + 5 + I))
+          and then Info.SCID.Length = Natural (Buf (Offset + 6 + Info.DCID.Length))
+          and then (for all I in 1 .. Info.SCID.Length =>
+                      Info.SCID.Data (I) = Buf (Offset + 6 + Info.DCID.Length + I)));
 
    --  Platinum Contract_Cases + frame condition: encode QUIC Short Header (1-RTT).
    procedure Encode_Short_Header
@@ -228,6 +279,7 @@ package Sparquic.Header is
       Written : out Natural;
       Status  : out Status_Code)
    with
+     Global         => null,
      Pre            => Buf'First = 1 and then Buf'Length <= Max_Datagram_Size,
      Contract_Cases =>
        (Offset > Buf'Last
@@ -259,6 +311,7 @@ package Sparquic.Header is
       Consumed          : out Natural;
       Status            : out Status_Code)
    with
+     Global         => null,
      Pre            => Buf'First = 1
        and then Buf'Length <= Max_Datagram_Size
        and then Limit <= Buf'Last,
@@ -272,6 +325,7 @@ package Sparquic.Header is
         others =>
           Status = Ok
           and then Consumed = 1 + Expected_DCID_Len
+          and then Offset + Consumed - 1 <= Limit
           and then Info.Spin_Bit = ((Buf (Offset) and 16#20#) /= 0)
           and then Info.Key_Phase = ((Buf (Offset) and 16#04#) /= 0)
           and then Info.Type_Specific = (Buf (Offset) and 16#1B#)
@@ -289,24 +343,34 @@ package Sparquic.Header is
       Consumed          : out Natural;
       Status            : out Status_Code)
    with
-     Pre  => Buf'First = 1
+     Global         => null,
+     Pre            => Buf'First = 1
        and then Buf'Length <= Max_Datagram_Size
        and then Limit <= Buf'Last,
-     Post =>
-       (if Status = Ok then
-          Offset <= Limit
+     Contract_Cases =>
+       (Offset > Limit or else Limit - Offset + 1 < 1 + Expected_DCID_Len =>
+          Status = Buffer_Too_Small and then Consumed = 0 and then Info = Empty_Short_Header,
+        Offset <= Limit
+          and then Limit - Offset + 1 >= 1 + Expected_DCID_Len
+          and then (Buf (Offset) and 16#80#) /= 0 =>
+          Status = Invalid_Header and then Consumed = 0 and then Info = Empty_Short_Header,
+        others =>
+          Status = Ok
           and then Consumed = 1 + Expected_DCID_Len
           and then Offset + Consumed - 1 <= Limit
+          and then Info.Spin_Bit = ((Buf (Offset) and 16#20#) /= 0)
+          and then Info.Key_Phase = ((Buf (Offset) and 16#04#) /= 0)
+          and then Info.Type_Specific = (Buf (Offset) and 16#1B#)
           and then Info.DCID.Length = Expected_DCID_Len
-        else
-          Consumed = 0 and then Info = Empty_Short_Header);
+          and then (for all I in 1 .. Expected_DCID_Len =>
+                      Info.DCID.Data (I) = Buf (Offset + I)));
 
    --  Platinum Ghost Lemmas: round-trip proof for Long and Short Headers.
    procedure Lemma_Long_Header_Roundtrip (Info : Long_Header_Info) with
-     Ghost;
+     Ghost, Global => null;
 
    procedure Lemma_Short_Header_Roundtrip (Info : Short_Header_Info) with
-     Ghost;
+     Ghost, Global => null;
 
    --  RFC 9000 Section 10.3: 16-byte Stateless Reset Token & 23-byte random prefix
    subtype Stateless_Reset_Token  is Byte_Array (1 .. 16);
@@ -318,7 +382,28 @@ package Sparquic.Header is
       Client_SCID : Connection_ID;
       Out_Packet  : out Datagram)
    with
-     Post => Out_Packet.Length = 15 + Client_SCID.Length + Client_DCID.Length;
+     Global => null,
+     Post   => Out_Packet.Length = 15 + Client_SCID.Length + Client_DCID.Length
+       and then (Out_Packet.Data (1) and 16#80#) = 16#80#
+       and then Decode_U32_BE
+                  (Out_Packet.Data (2), Out_Packet.Data (3),
+                   Out_Packet.Data (4), Out_Packet.Data (5)) = 0
+       and then Natural (Out_Packet.Data (6)) = Client_SCID.Length
+       and then (for all I in 1 .. Client_SCID.Length =>
+                   Out_Packet.Data (6 + I) = Client_SCID.Data (I))
+       and then Natural (Out_Packet.Data (7 + Client_SCID.Length)) = Client_DCID.Length
+       and then (for all I in 1 .. Client_DCID.Length =>
+                   Out_Packet.Data (7 + Client_SCID.Length + I) = Client_DCID.Data (I))
+       and then Decode_U32_BE
+                  (Out_Packet.Data (8 + Client_SCID.Length + Client_DCID.Length),
+                   Out_Packet.Data (9 + Client_SCID.Length + Client_DCID.Length),
+                   Out_Packet.Data (10 + Client_SCID.Length + Client_DCID.Length),
+                   Out_Packet.Data (11 + Client_SCID.Length + Client_DCID.Length)) = QUIC_Version_2
+       and then Decode_U32_BE
+                  (Out_Packet.Data (12 + Client_SCID.Length + Client_DCID.Length),
+                   Out_Packet.Data (13 + Client_SCID.Length + Client_DCID.Length),
+                   Out_Packet.Data (14 + Client_SCID.Length + Client_DCID.Length),
+                   Out_Packet.Data (15 + Client_SCID.Length + Client_DCID.Length)) = QUIC_Version_1;
 
    --  RFC 9000 Section 10.3: Build a 39-byte Stateless Reset packet.
    procedure Build_Stateless_Reset
@@ -326,8 +411,13 @@ package Sparquic.Header is
       Token      : Stateless_Reset_Token;
       Out_Packet : out Datagram)
    with
-     Post => Out_Packet.Length = 39
-       and then (Out_Packet.Data (1) and 16#C0#) = 16#40#;
+     Global => null,
+     Post   => Out_Packet.Length = 39
+       and then Out_Packet.Length >= Protocol_Min_Stateless_Reset_Size
+       and then (Out_Packet.Data (1) and 16#C0#) = 16#40#
+       and then Out_Packet.Data (1) = ((Prefix (1) and 16#3F#) or 16#40#)
+       and then (for all I in 2 .. 23 => Out_Packet.Data (I) = Prefix (I))
+       and then (for all I in 1 .. 16 => Out_Packet.Data (23 + I) = Token (I));
 
    --  Compute exact wire byte length of a Long Header packet (Initial/Handshake/0-RTT)
    --  at Buf (Offset .. Limit) so coalesced packets can be skipped after keys are discarded.
@@ -338,12 +428,21 @@ package Sparquic.Header is
       Consumed : out Natural;
       Status   : out Status_Code)
    with
-     Pre  => Buf'First = 1
+     Global => null,
+     Pre    => Buf'First = 1
        and then Buf'Length <= Max_Datagram_Size
        and then Limit <= Buf'Last,
-     Post =>
+     Post   =>
+       (Status in Ok | Invalid_Header | Invalid_Length | Buffer_Too_Small)
+       and then
        (if Status = Ok then
-          Offset <= Limit and then Consumed >= 1 and then Consumed <= Limit - Offset + 1
+          Offset <= Limit
+          and then Consumed >= 8
+          and then Consumed <= Limit - Offset + 1
+          and then (Buf (Offset) and 16#C0#) = 16#C0#
+          and then Decode_U32_BE
+                     (Buf (Offset + 1), Buf (Offset + 2),
+                      Buf (Offset + 3), Buf (Offset + 4)) /= 0
         else
           Consumed = 0);
 

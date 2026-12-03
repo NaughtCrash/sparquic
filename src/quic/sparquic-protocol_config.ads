@@ -8,10 +8,15 @@ with Sparquic.Types; use Sparquic.Types;
 package Sparquic.Protocol_Config is
 
    --  =========================================================================
-   --  1. Protocol Versions (RFC 9000 Section 15 & RFC 9369)
+   --  1. Protocol Versions (RFC 9000 Section 15 & RFC 9369 Section 3)
    --  =========================================================================
-   Protocol_Version_1 : constant U32 := 16#0000_0001#;
-   Protocol_Version_2 : constant U32 := 16#6B33_43CF#;
+   Protocol_Version_1 : constant U32 := 16#0000_0001#; --  RFC 9000 §15
+   Protocol_Version_2 : constant U32 := 16#6B33_43CF#; --  RFC 9369 §3.1
+
+   function Is_Protocol_Version (Version : U32) return Boolean is
+     (Version = Protocol_Version_1 or else Version = Protocol_Version_2)
+   with
+     Global => null;
 
    --  =========================================================================
    --  2. Variable-Length Integer Encoding (RFC 9000 Section 16)
@@ -50,8 +55,22 @@ package Sparquic.Protocol_Config is
    Stream_Type_Client_Uni  : constant U64 := 2;
    Stream_Type_Server_Uni  : constant U64 := 3;
 
+   function Is_Valid_Stream_Type (First_ID : U64) return Boolean is
+     (First_ID <= Stream_Type_Server_Uni)
+   with
+     Global => null;
+
    function Is_Valid_Protocol_Max_Streams (Count : U64) return Boolean is
-     (Count <= Protocol_Max_Streams);
+     (Count <= Protocol_Max_Streams)
+   with
+     Global => null;
+
+   function Stream_Sequence_Index (Stream_ID : U64) return U64 is
+     (Stream_ID / 4)
+   with
+     Global => null,
+     Pre    => Stream_ID <= Protocol_Max_Stream_ID,
+     Post   => Stream_Sequence_Index'Result < Protocol_Max_Streams;
 
    function Max_Inclusive_Stream_ID
      (Count    : U64;
@@ -59,10 +78,17 @@ package Sparquic.Protocol_Config is
    is
      ((Count - 1) * 4 + First_ID)
    with
-     Pre  => Count >= 1
+     Global => null,
+     Pre    => Count >= 1
        and then Count <= Protocol_Max_Streams
-       and then First_ID <= 3,
-     Post => Max_Inclusive_Stream_ID'Result <= Protocol_Max_Stream_ID;
+       and then First_ID <= Stream_Type_Server_Uni,
+     Post   => Max_Inclusive_Stream_ID'Result <= Protocol_Max_Stream_ID
+       and then Max_Inclusive_Stream_ID'Result >= First_ID
+       and then Max_Inclusive_Stream_ID'Result mod 4 = First_ID
+       and then Stream_Sequence_Index (Max_Inclusive_Stream_ID'Result) = Count - 1
+       and then (if Count = Protocol_Max_Streams then
+                   Max_Inclusive_Stream_ID'Result =
+                     Protocol_Max_Stream_ID - (Stream_Type_Server_Uni - First_ID));
 
    function Can_Open_Stream_ID
      (Stream_ID           : U64;
@@ -73,7 +99,15 @@ package Sparquic.Protocol_Config is
       and then Stream_ID mod 4 = First_ID
       and then Stream_ID < Max_Streams_Allowed * 4 + First_ID)
    with
-     Pre => Max_Streams_Allowed <= Protocol_Max_Streams and then First_ID <= 3;
+     Global => null,
+     Pre    => Max_Streams_Allowed <= Protocol_Max_Streams
+       and then First_ID <= Stream_Type_Server_Uni,
+     Post   => Can_Open_Stream_ID'Result =
+       (Max_Streams_Allowed > 0
+        and then Stream_ID <= Protocol_Max_Stream_ID
+        and then Stream_ID mod 4 = First_ID
+        and then Stream_Sequence_Index (Stream_ID) < Max_Streams_Allowed
+        and then Stream_ID <= Max_Inclusive_Stream_ID (Max_Streams_Allowed, First_ID));
 
    --  =========================================================================
    --  5. Transport Parameter IDs, Defaults & Bounds (RFC 9000 Section 18.2)
@@ -113,16 +147,32 @@ package Sparquic.Protocol_Config is
    Protocol_Default_Active_CID_Limit     : constant U64 := 2;
 
    function Is_Valid_Max_UDP_Payload_Size (Size : U64) return Boolean is
-     (Size >= Protocol_Min_UDP_Payload_Size and then Size <= Protocol_VarInt_Max);
+     (Size >= Protocol_Min_UDP_Payload_Size and then Size <= Protocol_VarInt_Max)
+   with
+     Global => null;
 
    function Is_Valid_Ack_Delay_Exponent (Exp : U64) return Boolean is
-     (Exp <= Protocol_Max_Ack_Delay_Exponent);
+     (Exp <= Protocol_Max_Ack_Delay_Exponent)
+   with
+     Global => null;
 
    function Is_Valid_Max_Ack_Delay_Ms (Delay_Ms : U64) return Boolean is
-     (Delay_Ms <= Protocol_Max_Ack_Delay_Limit_Ms);
+     (Delay_Ms <= Protocol_Max_Ack_Delay_Limit_Ms)
+   with
+     Global => null;
 
    function Is_Valid_Active_CID_Limit (Lim : U64) return Boolean is
-     (Lim >= Protocol_Min_Active_CID_Limit and then Lim <= Protocol_VarInt_Max);
+     (Lim >= Protocol_Min_Active_CID_Limit and then Lim <= Protocol_VarInt_Max)
+   with
+     Global => null;
+
+   pragma Assert (Is_Valid_Max_UDP_Payload_Size (Protocol_Default_Max_UDP_Payload));
+   pragma Assert (Is_Valid_Ack_Delay_Exponent (Protocol_Default_Ack_Delay_Exponent));
+   pragma Assert (Is_Valid_Max_Ack_Delay_Ms (Protocol_Default_Max_Ack_Delay_Ms));
+   pragma Assert (Is_Valid_Active_CID_Limit (Protocol_Default_Active_CID_Limit));
+   pragma Assert (Protocol_VarInt_1B_Max < Protocol_VarInt_2B_Max
+                  and then Protocol_VarInt_2B_Max < Protocol_VarInt_4B_Max
+                  and then Protocol_VarInt_4B_Max < Protocol_VarInt_Max);
 
    --  =========================================================================
    --  6. Frame Types & Transport Error Codes (RFC 9000 Sections 19 & 20)
@@ -192,5 +242,7 @@ package Sparquic.Protocol_Config is
    Protocol_AES_GCM_Conf_Limit   : constant U64 := 8_388_608;             --  2**23
    Protocol_AES_GCM_Integ_Limit  : constant U64 := 4_503_599_627_370_496; --  2**52
    Protocol_ChaCha_Integ_Limit   : constant U64 := 68_719_476_736;        --  2**36
+
+   pragma Assert (Protocol_AES_GCM_Conf_Limit < Protocol_AES_GCM_Integ_Limit);
 
 end Sparquic.Protocol_Config;

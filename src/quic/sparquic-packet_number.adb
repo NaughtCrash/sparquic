@@ -75,6 +75,25 @@ package body Sparquic.Packet_Number is
       Trunc_U64    : constant U64 := U64 (Truncated) and PN_Mask;
       Candidate_PN : U64 := (Expected_PN and (not PN_Mask)) or Trunc_U64;
    begin
+      case Len is
+         when 1 =>
+            pragma Assert (Trunc_U64 = U64 (Truncated) mod 2**8);
+            pragma Assert ((Expected_PN and (not PN_Mask)) = (Expected_PN / 2**8) * 2**8);
+            pragma Assert (Candidate_PN = (Expected_PN / 2**8) * 2**8 + Trunc_U64);
+         when 2 =>
+            pragma Assert (Trunc_U64 = U64 (Truncated) mod 2**16);
+            pragma Assert ((Expected_PN and (not PN_Mask)) = (Expected_PN / 2**16) * 2**16);
+            pragma Assert (Candidate_PN = (Expected_PN / 2**16) * 2**16 + Trunc_U64);
+         when 3 =>
+            pragma Assert (Trunc_U64 = U64 (Truncated) mod 2**24);
+            pragma Assert ((Expected_PN and (not PN_Mask)) = (Expected_PN / 2**24) * 2**24);
+            pragma Assert (Candidate_PN = (Expected_PN / 2**24) * 2**24 + Trunc_U64);
+         when 4 =>
+            pragma Assert (Trunc_U64 = U64 (Truncated) mod 2**32);
+            pragma Assert ((Expected_PN and (not PN_Mask)) = (Expected_PN / 2**32) * 2**32);
+            pragma Assert (Candidate_PN = (Expected_PN / 2**32) * 2**32 + Trunc_U64);
+      end case;
+
       if Expected_PN >= PN_HWin
         and then Candidate_PN <= Expected_PN - PN_HWin
         and then Candidate_PN <= Max_Packet_Number - PN_Win
@@ -109,5 +128,25 @@ package body Sparquic.Packet_Number is
       pragma Assert (Status = Ok);
       pragma Assert (Trunc = Truncate_PN (Full_PN, Len));
    end Lemma_PN_Encode_Decode;
+
+   procedure Lemma_PN_Reconstruct_Window
+     (Largest_PN  : Packet_Number_Value;
+      Has_Largest : Boolean;
+      Full_PN     : Packet_Number_Value;
+      Len         : PN_Length)
+   is
+      Trunc : constant U32 := Truncate_PN (Full_PN, Len);
+   begin
+      case Len is
+         when 1 =>
+            pragma Assert (Reconstruct_PN (Largest_PN, Has_Largest, Trunc, 1) = Full_PN);
+         when 2 =>
+            pragma Assert (Reconstruct_PN (Largest_PN, Has_Largest, Trunc, 2) = Full_PN);
+         when 3 =>
+            pragma Assert (Reconstruct_PN (Largest_PN, Has_Largest, Trunc, 3) = Full_PN);
+         when 4 =>
+            pragma Assert (Reconstruct_PN (Largest_PN, Has_Largest, Trunc, 4) = Full_PN);
+      end case;
+   end Lemma_PN_Reconstruct_Window;
 
 end Sparquic.Packet_Number;

@@ -9,14 +9,18 @@ package Sparquic.QPACK is
    Static_Table_Size : constant := 99;
    subtype Static_Index is Natural range 0 .. Static_Table_Size - 1;
 
-   Max_Header_Name_Len : constant := 64;
-   Max_Header_Val_Len  : constant := 256;
-   Max_Header_Count    : constant := 16;
+   Max_Field_Section_Size : constant := 16_384;
+   Max_Header_Name_Len    : constant := 128;
+   Max_Header_Val_Len     : constant := 4_096;
+   Max_Header_Count       : constant := 32;
+   Max_Summary_Val_Len    : constant := 2_048;
 
    subtype Header_Name_Len is Natural range 0 .. Max_Header_Name_Len;
    subtype Header_Val_Len  is Natural range 0 .. Max_Header_Val_Len;
+   subtype Summary_Val_Len is Natural range 0 .. Max_Summary_Val_Len;
    subtype Header_Name_Buf is Byte_Array (1 .. Max_Header_Name_Len);
    subtype Header_Val_Buf  is Byte_Array (1 .. Max_Header_Val_Len);
+   subtype Summary_Val_Buf is Byte_Array (1 .. Max_Summary_Val_Len);
    subtype Header_Index    is Positive range 1 .. Max_Header_Count;
    subtype Header_Count    is Natural  range 0 .. Max_Header_Count;
    subtype Prefix_Bits     is Positive range 1 .. 8;
@@ -101,7 +105,22 @@ package Sparquic.QPACK is
       Name      : out Header_Name_Buf;
       Name_Len  : out Header_Name_Len;
       Value     : out Header_Val_Buf;
-      Value_Len : out Header_Val_Len);
+      Value_Len : out Header_Val_Len)
+   with
+     Global => null,
+     Post   => Name_Len >= 1;
+
+   --  RFC 7541 Section 5.1: N-bit prefix mask (2**N - 1).
+   function Prefix_Mask (N_Bits : Prefix_Bits) return Byte is
+     (case N_Bits is
+         when 1 => 16#01#,
+         when 2 => 16#03#,
+         when 3 => 16#07#,
+         when 4 => 16#0F#,
+         when 5 => 16#1F#,
+         when 6 => 16#3F#,
+         when 7 => 16#7F#,
+         when 8 => 16#FF#);
 
    --  RFC 7541 Section 5.1 prefix integer encoder/decoder.
    procedure Encode_Prefixed_Int
@@ -113,11 +132,19 @@ package Sparquic.QPACK is
       Written    : out Natural;
       Status     : out Status_Code)
    with
-     Pre  => Offset >= Buf'First and then Offset <= Buf'Last and then Buf'Last < Positive'Last,
-     Post => (if Status = Ok then
-                Written >= 1 and then Written <= Buf'Last - Offset + 1
-              else
-                Written = 0);
+     Global => null,
+     Pre    => Offset >= Buf'First and then Offset <= Buf'Last and then Buf'Last < Positive'Last,
+     Post   => (Status in Ok | Buffer_Too_Small)
+       and then (if Status = Ok then
+                   Written >= 1 and then Written <= Buf'Last - Offset + 1
+                 else
+                   Written = 0)
+       --  RFC 7541 §5.1: values below 2**N - 1 fit in the prefix byte, preserving tag bits.
+       and then (if Value < U64 (Prefix_Mask (N_Bits)) then
+                   Status = Ok
+                   and then Written = 1
+                   and then Buf (Offset) =
+                              ((Prefix_Tag and (not Prefix_Mask (N_Bits))) or Byte (Value)));
 
    procedure Decode_Prefixed_Int
      (Buf      : Byte_Array;
@@ -128,14 +155,33 @@ package Sparquic.QPACK is
       Consumed : out Natural;
       Status   : out Status_Code)
    with
-     Pre  => Offset >= Buf'First
+     Global => null,
+     Pre    => Offset >= Buf'First
        and then Last <= Buf'Last
        and then Offset <= Last
        and then Last < Positive'Last,
-     Post => (if Status = Ok then
-                Consumed >= 1 and then Consumed <= Last - Offset + 1
-              else
-                Consumed = 0);
+     Post   => (Status in Ok | Invalid_Header)
+       and then (if Status = Ok then
+                   Consumed >= 1 and then Consumed <= Last - Offset + 1
+                 else
+                   Consumed = 0)
+       --  RFC 7541 §5.1: a non-saturated prefix decodes in exactly one byte.
+       and then ((Buf (Offset) and Prefix_Mask (N_Bits)) < Prefix_Mask (N_Bits)) =
+                (Status = Ok and then Consumed = 1)
+       and then (if (Buf (Offset) and Prefix_Mask (N_Bits)) < Prefix_Mask (N_Bits) then
+                   Value = U64 (Buf (Offset) and Prefix_Mask (N_Bits)));
+
+   --  Ghost lemma: single-byte prefix-integer encode/decode round trip (RFC 7541 §5.1).
+   procedure Lemma_Prefixed_Int_Single_Byte
+     (Value      : U64;
+      N_Bits     : Prefix_Bits;
+      Prefix_Tag : Byte)
+   with
+     Ghost,
+     Global => null,
+     Pre    => Value < U64 (Prefix_Mask (N_Bits)),
+     Post   => (((Prefix_Tag and (not Prefix_Mask (N_Bits))) or Byte (Value))
+                and Prefix_Mask (N_Bits)) = Byte (Value);
 
    --  RFC 7541 Appendix B canonical Huffman decoder.
    procedure Decode_Huffman
@@ -144,33 +190,46 @@ package Sparquic.QPACK is
       Out_Len : out Natural;
       Status  : out Status_Code)
    with
-     Pre  => Dst'Length > 0 and then Dst'Last < Positive'Last,
-     Post => (if Status = Ok then Out_Len <= Dst'Length else Out_Len = 0);
+     Global => null,
+     Pre    => Dst'Length > 0 and then Dst'Last < Positive'Last,
+     Post   => (Status in Ok | Invalid_Header | Buffer_Too_Small)
+       and then (if Status = Ok then Out_Len <= Dst'Length else Out_Len = 0)
+       and then (if Status = Buffer_Too_Small then
+                   (for all I in Dst'Range => Dst (I) = 0));
 
    --  RFC 9204 Section 4.5 static-only field section decoder (RIC=0, Delta Base=0).
+   --  Malformed QPACK/Huffman => Invalid_Header; well-formed but over the 16 KiB
+   --  field-section or 4 KiB per-value capacity => Buffer_Too_Small.  Every failure
+   --  returns the empty header set (no partially decoded fields escape).
    procedure Decode_Field_Section
      (Buf     : Byte_Array;
       Result  : out Decoded_Headers;
       Status  : out Status_Code)
    with
-     Pre => Buf'Last < Positive'Last;
+     Global => null,
+     Pre    => Buf'Last < Positive'Last,
+     Post   => (Status in Ok | Invalid_Header | Buffer_Too_Small)
+       and then (if Status /= Ok then Result = Empty_Decoded_Headers)
+       and then Result.Count <= Max_Header_Count;
 
-   --  Compact zero-array HTTP/3 request/trailer header summary (skips 5.2 KiB Fields copy).
+   --  Compact zero-array HTTP/3 request/trailer header summary.
+   --  Regular headers (e.g. multi-KiB cookies/tokens up to Max_Field_Section_Size)
+   --  are QPACK/Huffman-decoded and RFC 9110-validated in streaming O(1) space.
    type Request_Header_Summary is record
       Has_Method     : Boolean         := False;
       Method         : Header_Name_Buf := [others => 0];
       Method_Len     : Header_Name_Len := 0;
       Has_Path       : Boolean         := False;
-      Path           : Header_Val_Buf  := [others => 0];
-      Path_Len       : Header_Val_Len  := 0;
+      Path           : Summary_Val_Buf := [others => 0];
+      Path_Len       : Summary_Val_Len := 0;
       Has_Scheme     : Boolean         := False;
       Scheme_Len     : Header_Name_Len := 0;
       Has_Authority  : Boolean         := False;
-      Authority      : Header_Val_Buf  := [others => 0];
-      Authority_Len  : Header_Val_Len  := 0;
+      Authority      : Summary_Val_Buf := [others => 0];
+      Authority_Len  : Summary_Val_Len := 0;
       Has_Host       : Boolean         := False;
-      Host           : Header_Val_Buf  := [others => 0];
-      Host_Len       : Header_Val_Len  := 0;
+      Host           : Summary_Val_Buf := [others => 0];
+      Host_Len       : Summary_Val_Len := 0;
       Has_Priority   : Boolean         := False;
       Priority       : Header_Name_Buf := [others => 0];
       Priority_Len   : Header_Name_Len := 0;
@@ -188,17 +247,27 @@ package Sparquic.QPACK is
      Pre => Buf'First = 1 and then Len <= Buf'Length and then Buf'Last < Positive'Last;
 
    function Authority_Equals_Host
-     (Auth     : Header_Val_Buf;
-      Auth_Len : Header_Val_Len;
-      Host     : Header_Val_Buf;
-      Host_Len : Header_Val_Len) return Boolean;
+     (Auth     : Byte_Array;
+      Auth_Len : Natural;
+      Host     : Byte_Array;
+      Host_Len : Natural) return Boolean
+   with
+     Pre => Auth'First = 1
+       and then Auth_Len <= Auth'Length
+       and then Host'First = 1
+       and then Host_Len <= Host'Length;
+
+   Empty_Request_Summary : constant Request_Header_Summary := (others => <>);
 
    procedure Decode_Request_Field_Section
      (Buf     : Byte_Array;
       Result  : out Request_Header_Summary;
       Status  : out Status_Code)
    with
-     Pre => Buf'Last < Positive'Last;
+     Global => null,
+     Pre    => Buf'Last < Positive'Last,
+     Post   => (Status in Ok | Invalid_Header | Buffer_Too_Small)
+       and then (if Status = Buffer_Too_Small then Result = Empty_Request_Summary);
 
    --  Encode an HTTP/3 response QPACK field section (RIC=0, Delta Base=0):
    --  :status, content-type: text/plain;charset=utf-8, content-length, server: spark-quic-h3.

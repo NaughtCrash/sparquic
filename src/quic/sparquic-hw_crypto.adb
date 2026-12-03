@@ -194,6 +194,327 @@ package body Sparquic.HW_Crypto is
          H_Out (H_Out'First)'Address);
    end AES_Expand;
 
+   function Spec_AES_RK (Key : Byte_Array) return AES_Round_Keys is
+      RK    : AES_Round_Keys;
+      H_Tmp : Byte_Array (1 .. 16) := [others => 0];
+   begin
+      C_AES_Expand
+        (Key (Key'First)'Address,
+         int (Key'Length),
+         RK (RK'First)'Address,
+         H_Tmp (1)'Address);
+      return RK;
+   end Spec_AES_RK;
+
+   function Spec_AES_GCM_H (Key : Byte_Array) return Byte_Array is
+      RK  : AES_Round_Keys;
+      H_B : Byte_Array (1 .. 16) := [others => 0];
+   begin
+      C_AES_Expand
+        (Key (Key'First)'Address,
+         int (Key'Length),
+         RK (RK'First)'Address,
+         H_B (1)'Address);
+      return H_B;
+   end Spec_AES_GCM_H;
+
+   function Spec_AES_ECB
+     (RK : AES_Round_Keys;
+      NR : AES_Rounds;
+      B  : Byte_Array) return Byte_Array
+   is
+      Res : Byte_Array (1 .. 16) := [others => 0];
+   begin
+      C_AES_ECB (RK (RK'First)'Address, int (NR), B (B'First)'Address, Res (1)'Address);
+      return Res;
+   end Spec_AES_ECB;
+
+   procedure Raw_AES_GCM_Seal
+     (RK         : AES_Round_Keys;
+      NR         : AES_Rounds;
+      H_Ref      : Byte_Array;
+      Nonce      : Byte_Array;
+      AAD        : Byte_Array;
+      Plaintext  : Byte_Array;
+      Ciphertext : out Byte_Array;
+      Tag        : out Byte_Array)
+   is
+      AAD_Ptr : constant System.Address :=
+        (if AAD'Length > 0 then AAD (AAD'First)'Address else Dummy_Byte'Address);
+      PT_Ptr  : constant System.Address :=
+        (if Plaintext'Length > 0 then Plaintext (Plaintext'First)'Address else Dummy_Byte'Address);
+      CT_Ptr  : constant System.Address :=
+        (if Ciphertext'Length > 0 then Ciphertext (Ciphertext'First)'Address else Dummy_Byte'Address);
+   begin
+      C_AES_GCM_Seal
+        (RK (RK'First)'Address,
+         int (NR),
+         H_Ref (H_Ref'First)'Address,
+         Nonce (Nonce'First)'Address,
+         AAD_Ptr,
+         int (AAD'Length),
+         PT_Ptr,
+         int (Plaintext'Length),
+         CT_Ptr,
+         Tag (Tag'First)'Address);
+   end Raw_AES_GCM_Seal;
+
+   function Spec_AES_GCM_CT
+     (RK        : AES_Round_Keys;
+      NR        : AES_Rounds;
+      H_Ref     : Byte_Array;
+      Nonce     : Byte_Array;
+      AAD       : Byte_Array;
+      Plaintext : Byte_Array) return Byte_Array
+   is
+      CT  : Byte_Array (1 .. Plaintext'Length) := [others => 0];
+      Tag : Byte_Array (1 .. 16) := [others => 0];
+   begin
+      Raw_AES_GCM_Seal (RK, NR, H_Ref, Nonce, AAD, Plaintext, CT, Tag);
+      return CT;
+   end Spec_AES_GCM_CT;
+
+   function Spec_AES_GCM_Plain
+     (RK         : AES_Round_Keys;
+      NR         : AES_Rounds;
+      H_Ref      : Byte_Array;
+      Nonce      : Byte_Array;
+      AAD        : Byte_Array;
+      Ciphertext : Byte_Array) return Byte_Array
+   is
+      PT  : Byte_Array (1 .. Ciphertext'Length) := [others => 0];
+      Tag : Byte_Array (1 .. 16) := [others => 0];
+   begin
+      Raw_AES_GCM_Seal (RK, NR, H_Ref, Nonce, AAD, Ciphertext, PT, Tag);
+      return PT;
+   end Spec_AES_GCM_Plain;
+
+   function Spec_AES_GCM_Tag
+     (RK         : AES_Round_Keys;
+      NR         : AES_Rounds;
+      H_Ref      : Byte_Array;
+      Nonce      : Byte_Array;
+      AAD        : Byte_Array;
+      Ciphertext : Byte_Array) return Byte_Array
+   is
+      PT   : Byte_Array (1 .. Ciphertext'Length) := [others => 0];
+      CT_D : Byte_Array (1 .. Ciphertext'Length) := [others => 0];
+      Tag1 : Byte_Array (1 .. 16) := [others => 0];
+      Tag2 : Byte_Array (1 .. 16) := [others => 0];
+   begin
+      Raw_AES_GCM_Seal (RK, NR, H_Ref, Nonce, AAD, Ciphertext, PT, Tag1);
+      Raw_AES_GCM_Seal (RK, NR, H_Ref, Nonce, AAD, PT, CT_D, Tag2);
+      return Tag2;
+   end Spec_AES_GCM_Tag;
+
+   pragma Warnings (Off, "formal parameter * is not referenced");
+   procedure Lemma_AES_GCM_CTR_Involution
+     (RK        : AES_Round_Keys;
+      NR        : AES_Rounds;
+      H_Ref     : Byte_Array;
+      Nonce     : Byte_Array;
+      AAD       : Byte_Array;
+      Plaintext : Byte_Array)
+   is
+   begin
+      null;
+   end Lemma_AES_GCM_CTR_Involution;
+   pragma Warnings (On, "formal parameter * is not referenced");
+
+   function Spec_ChaCha_HP_Mask
+     (Key    : Byte_Array;
+      Sample : Byte_Array) return Byte_Array
+   is
+      Res : Byte_Array (1 .. 5) := [others => 0];
+   begin
+      C_ChaCha_HP (Key (Key'First)'Address, Sample (Sample'First)'Address, Res (1)'Address);
+      return Res;
+   end Spec_ChaCha_HP_Mask;
+
+   procedure Raw_ChaCha_Poly_Seal
+     (Key        : Byte_Array;
+      Nonce      : Byte_Array;
+      AAD        : Byte_Array;
+      Plaintext  : Byte_Array;
+      Ciphertext : out Byte_Array;
+      Tag        : out Byte_Array)
+   is
+      AAD_Ptr : constant System.Address :=
+        (if AAD'Length > 0 then AAD (AAD'First)'Address else Dummy_Byte'Address);
+      PT_Ptr  : constant System.Address :=
+        (if Plaintext'Length > 0 then Plaintext (Plaintext'First)'Address else Dummy_Byte'Address);
+      CT_Ptr  : constant System.Address :=
+        (if Ciphertext'Length > 0 then Ciphertext (Ciphertext'First)'Address else Dummy_Byte'Address);
+   begin
+      C_ChaCha_Poly_Seal
+        (Key (Key'First)'Address,
+         Nonce (Nonce'First)'Address,
+         AAD_Ptr,
+         int (AAD'Length),
+         PT_Ptr,
+         int (Plaintext'Length),
+         CT_Ptr,
+         Tag (Tag'First)'Address);
+   end Raw_ChaCha_Poly_Seal;
+
+   function Spec_ChaCha_Poly_CT
+     (Key       : Byte_Array;
+      Nonce     : Byte_Array;
+      AAD       : Byte_Array;
+      Plaintext : Byte_Array) return Byte_Array
+   is
+      CT  : Byte_Array (1 .. Plaintext'Length) := [others => 0];
+      Tag : Byte_Array (1 .. 16) := [others => 0];
+   begin
+      Raw_ChaCha_Poly_Seal (Key, Nonce, AAD, Plaintext, CT, Tag);
+      return CT;
+   end Spec_ChaCha_Poly_CT;
+
+   function Spec_ChaCha_Poly_Plain
+     (Key        : Byte_Array;
+      Nonce      : Byte_Array;
+      AAD        : Byte_Array;
+      Ciphertext : Byte_Array) return Byte_Array
+   is
+      PT  : Byte_Array (1 .. Ciphertext'Length) := [others => 0];
+      Tag : Byte_Array (1 .. 16) := [others => 0];
+   begin
+      Raw_ChaCha_Poly_Seal (Key, Nonce, AAD, Ciphertext, PT, Tag);
+      return PT;
+   end Spec_ChaCha_Poly_Plain;
+
+   function Spec_ChaCha_Poly_Tag
+     (Key        : Byte_Array;
+      Nonce      : Byte_Array;
+      AAD        : Byte_Array;
+      Ciphertext : Byte_Array) return Byte_Array
+   is
+      PT   : Byte_Array (1 .. Ciphertext'Length) := [others => 0];
+      CT_D : Byte_Array (1 .. Ciphertext'Length) := [others => 0];
+      Tag1 : Byte_Array (1 .. 16) := [others => 0];
+      Tag2 : Byte_Array (1 .. 16) := [others => 0];
+   begin
+      Raw_ChaCha_Poly_Seal (Key, Nonce, AAD, Ciphertext, PT, Tag1);
+      Raw_ChaCha_Poly_Seal (Key, Nonce, AAD, PT, CT_D, Tag2);
+      return Tag2;
+   end Spec_ChaCha_Poly_Tag;
+
+   pragma Warnings (Off, "formal parameter * is not referenced");
+   procedure Lemma_ChaCha_Poly_Involution
+     (Key       : Byte_Array;
+      Nonce     : Byte_Array;
+      AAD       : Byte_Array;
+      Plaintext : Byte_Array)
+   is
+   begin
+      null;
+   end Lemma_ChaCha_Poly_Involution;
+   pragma Warnings (On, "formal parameter * is not referenced");
+
+   function Spec_SHA256 (Norm_Data : Byte_Array) return Byte_Array is
+      Res : Byte_Array (1 .. 32) := [others => 0];
+      Ptr : constant System.Address :=
+        (if Norm_Data'Length > 0 then Norm_Data (Norm_Data'First)'Address else Dummy_Byte'Address);
+   begin
+      C_SHA256 (Ptr, int (Norm_Data'Length), Res (1)'Address);
+      return Res;
+   end Spec_SHA256;
+
+   pragma Warnings (Off, "formal parameter * is not referenced");
+   procedure Lemma_Spec_SHA256_Ext (A, B : Byte_Array) is
+   begin
+      null;
+   end Lemma_Spec_SHA256_Ext;
+
+   procedure Lemma_Spec_AES_Key_Ext (K1, K2 : Byte_Array) is
+   begin
+      null;
+   end Lemma_Spec_AES_Key_Ext;
+
+   procedure Lemma_Spec_AES_ECB_Ext
+     (RK1, RK2 : AES_Round_Keys;
+      NR       : AES_Rounds;
+      B1, B2   : Byte_Array)
+   is
+   begin
+      null;
+   end Lemma_Spec_AES_ECB_Ext;
+
+   procedure Lemma_Spec_AES_GCM_Ext
+     (RK1, RK2      : AES_Round_Keys;
+      NR            : AES_Rounds;
+      H1, H2        : Byte_Array;
+      N1, N2        : Byte_Array;
+      AAD1, AAD2    : Byte_Array;
+      Data1, Data2  : Byte_Array)
+   is
+   begin
+      null;
+   end Lemma_Spec_AES_GCM_Ext;
+
+   procedure Lemma_Spec_ChaCha_Ext
+     (K1, K2       : Byte_Array;
+      N1, N2       : Byte_Array;
+      AAD1, AAD2   : Byte_Array;
+      Data1, Data2 : Byte_Array)
+   is
+   begin
+      null;
+   end Lemma_Spec_ChaCha_Ext;
+   pragma Warnings (On, "formal parameter * is not referenced");
+
+   function Spec_SHA384 (Norm_Data : Byte_Array) return Byte_Array is
+      Res : Byte_Array (1 .. 48) := [others => 0];
+      Ptr : constant System.Address :=
+        (if Norm_Data'Length > 0 then Norm_Data (Norm_Data'First)'Address else Dummy_Byte'Address);
+   begin
+      C_SHA384 (Ptr, int (Norm_Data'Length), Res (1)'Address);
+      return Res;
+   end Spec_SHA384;
+
+   function Spec_SHA512 (Norm_Data : Byte_Array) return Byte_Array is
+      Res : Byte_Array (1 .. 64) := [others => 0];
+      Ptr : constant System.Address :=
+        (if Norm_Data'Length > 0 then Norm_Data (Norm_Data'First)'Address else Dummy_Byte'Address);
+   begin
+      C_SHA512 (Ptr, int (Norm_Data'Length), Res (1)'Address);
+      return Res;
+   end Spec_SHA512;
+
+   function Spec_X25519_Clamped
+     (Clamped_Scalar : Byte_Array;
+      Point          : Byte_Array) return Byte_Array
+   is
+      Res : Byte_Array (1 .. 32) := [others => 0];
+      Rc  : int;
+      pragma Unreferenced (Rc);
+   begin
+      Rc := C_X25519
+        (Clamped_Scalar (Clamped_Scalar'First)'Address,
+         Point (Point'First)'Address,
+         Res (1)'Address);
+      return Res;
+   end Spec_X25519_Clamped;
+
+   function Spec_Ed25519_Pub (Seed : Byte_Array) return Byte_Array is
+      Res : Byte_Array (1 .. 32) := [others => 0];
+   begin
+      C_Ed25519_Pub (Seed (Seed'First)'Address, Res (1)'Address);
+      return Res;
+   end Spec_Ed25519_Pub;
+
+   function Spec_Ed25519_Sign
+     (Seed     : Byte_Array;
+      Norm_Msg : Byte_Array) return Byte_Array
+   is
+      Res : Byte_Array (1 .. 64) := [others => 0];
+      Ptr : constant System.Address :=
+        (if Norm_Msg'Length > 0 then Norm_Msg (Norm_Msg'First)'Address else Dummy_Byte'Address);
+   begin
+      C_Ed25519_Sign (Seed (Seed'First)'Address, Ptr, int (Norm_Msg'Length), Res (1)'Address);
+      return Res;
+   end Spec_Ed25519_Sign;
+
    procedure AES_Expand_Key
      (Key    : Byte_Array;
       RK_Out : out AES_Round_Keys)
@@ -431,7 +752,10 @@ package body Sparquic.HW_Crypto is
          int (Msg'Length),
          Sig_Buf (Sig_Buf'First)'Address,
          SL'Address);
-      Sig_Len := (if SL >= 0 and then SL <= 72 then Natural (SL) else 0);
+      Sig_Len := (if SL > 0 and then SL <= 72 then Natural (SL) else 0);
+      if Sig_Len = 0 then
+         Sig_Buf := [others => 0];
+      end if;
    end P256_Sign_DER_Bytes;
 
    function P256_Verify_DER_Bytes
@@ -476,7 +800,10 @@ package body Sparquic.HW_Crypto is
          Use_SHA384 => (if Use_SHA384 then 1 else 0),
          Sig512     => Sig_Buf (Sig_Buf'First)'Address,
          Sig_Len    => SL'Address);
-      Sig_Len := (if SL >= 0 and then SL <= 512 then Natural (SL) else 0);
+      Sig_Len := (if SL > 0 and then SL <= 512 then Natural (SL) else 0);
+      if Sig_Len = 0 then
+         Sig_Buf := [others => 0];
+      end if;
    end RSA_PSS_Sign_Bytes;
 
    function Verify_Client_Cert_And_Sig

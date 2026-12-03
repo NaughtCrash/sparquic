@@ -192,9 +192,15 @@ def ensure_binaries_built() -> None:
             check=True,
         )
     if not QUICHE_BIN.exists():
+        cargo_env = os.environ.copy()
+        if sys.platform == "darwin":
+            # Ensure BoringSSL CMake uses Apple Clang rather than Alire's Ada-only gnat_native gcc/c++
+            cargo_env.setdefault("CC", "/usr/bin/cc")
+            cargo_env.setdefault("CXX", "/usr/bin/c++")
         subprocess.run(
             ["cargo", "build", "--release"],
             cwd=str(ROOT / "tests" / "bench" / "quiche_bench_server"),
+            env=cargo_env,
             check=True,
         )
 

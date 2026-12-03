@@ -74,9 +74,11 @@ void quic_afl_defer_init(void) {
 }
 EOF
 
-python3 - "$WORK_TMP/target/src/quic/quic_server_main.adb" <<'PY'
+python3 - "$WORK_TMP/target/src/quic/quic_server_main.adb" "$WORK_TMP/target/spark.adc" <<'PY'
 import sys
-p = sys.argv[1]
+p, adc_p = sys.argv[1], sys.argv[2]
+adc = open(adc_p).read().replace("pragma Profile (Jorvik);\n", "")
+open(adc_p, "w").write(adc)
 s = open(p).read()
 s = s.replace("pragma SPARK_Mode (On);", "pragma SPARK_Mode (Off);", 1)
 s = s.replace(
@@ -87,9 +89,10 @@ s = s.replace(
     1,
 )
 s = s.replace("   Install_Signal_Handlers;\n", "   --  Install_Signal_Handlers disabled for AFL -K\n", 1)
+assert "   begin\n      while not Shutdown_Req loop" in s, "Run_Single_Worker loop anchor not found"
 s = s.replace(
-    "      Init_Shard (S, 1, 1);\n      while not Shutdown_Req loop",
-    "      Init_Shard (S, 1, 1);\n      C_AFL_Defer_Init;\n      while not Shutdown_Req loop",
+    "   begin\n      while not Shutdown_Req loop",
+    "   begin\n      C_AFL_Defer_Init;\n      while not Shutdown_Req loop",
     1,
 )
 s = s.replace(
@@ -173,7 +176,7 @@ run_campaign() {
   echo "=== Running QUIC-Fuzz Campaign: $label (${dur}s) ==="
   # shellcheck disable=SC2086
   timeout --preserve-status "${dur}s" "$QF_DIR/aflnet/afl-fuzz" \
-    -d -i "$seed_dir" -o "$out_dir" \
+    -d -t 5000+ -i "$seed_dir" -o "$out_dir" \
     -N "udp://127.0.0.1/$port" -m none $extra_afl -P QUIC -D 200 -W 5 -q 3 -s 3 -E -K -R \
     -- "$WORK_TMP/target/bin/quic_server_main" --workers 1 --port "$port" --dev-cert $extra_srv --www "$WORK_TMP/www" || true
 

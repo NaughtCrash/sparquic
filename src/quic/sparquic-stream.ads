@@ -378,9 +378,14 @@ package Sparquic.Stream is
       Found     : out Boolean;
       Idx       : out Stream_Index)
    with
-     Post =>
+     Global => null,
+     Post   =>
+       --  Soundness and completeness of the stream-ID lookup.
        (if Found then
-          M.Streams (Idx).State /= Unused and then M.Streams (Idx).ID = Stream_ID);
+          M.Streams (Idx).State /= Unused and then M.Streams (Idx).ID = Stream_ID
+        else
+          (for all I in Stream_Index =>
+             M.Streams (I).State = Unused or else M.Streams (I).ID /= Stream_ID));
 
    procedure Open_Stream
      (M         : in out Stream_Manager;
@@ -411,6 +416,16 @@ package Sparquic.Stream is
        and then Data'Length <= Stream_Buffer_Size,
      Post => Is_Valid_Manager (M)
        and then Is_Valid_Pool (Pool)
+       and then (Status in Ok | Closed | Buffer_Too_Small)
+       --  RFC 9000 §2.1 / §3.1: no sending on a peer-initiated unidirectional stream,
+       --  or after FIN / RESET_STREAM has been sent.
+       and then (if (not M'Old.Streams (Idx).Is_Local and then M'Old.Streams (Idx).Is_Uni)
+                   or else M'Old.Streams (Idx).Fin_Sent
+                   or else M'Old.Streams (Idx).Reset_Sent
+                 then Status = Closed)
+       --  Any rejection (state, buffer, stream or connection flow control) leaves the
+       --  stream manager completely unchanged.
+       and then (if Status /= Ok then M = M'Old)
        and then (if Status = Ok then
                    M.Streams (Idx).Send_Offset = M'Old.Streams (Idx).Send_Offset + Data'Length
                    and then M.Conn_Data_Sent = M'Old.Conn_Data_Sent + U64 (Data'Length)
@@ -605,26 +620,32 @@ package Sparquic.Stream is
      Pre  => Is_Valid_Manager (M) and then Is_Valid_Pool (Pool),
      Post => Is_Valid_Manager (M) and then Is_Valid_Pool (Pool);
 
-   --  Monotonically raise connection-level MAX_DATA send limit.
+   --  Monotonically raise connection-level MAX_DATA send limit (RFC 9000 §19.9).
    procedure Update_Max_Data
      (M         : in out Stream_Manager;
       New_Limit : U64)
    with
-     Pre  => Is_Valid_Manager (M),
-     Post => Is_Valid_Manager (M)
-       and then M.Conn_Max_Data_Send >= M'Old.Conn_Max_Data_Send
-       and then M.Conn_Max_Data_Send >= New_Limit;
+     Global => null,
+     Pre    => Is_Valid_Manager (M),
+     Post   => Is_Valid_Manager (M)
+       and then M.Conn_Max_Data_Send = U64'Max (M'Old.Conn_Max_Data_Send, New_Limit)
+       and then M.Conn_Data_Sent = M'Old.Conn_Data_Sent
+       and then M.Streams = M'Old.Streams;
 
-   --  Monotonically raise per-stream MAX_STREAM_DATA send limit.
+   --  Monotonically raise per-stream MAX_STREAM_DATA send limit (RFC 9000 §19.10).
    procedure Update_Max_Stream_Data
      (M         : in out Stream_Manager;
       Idx       : Stream_Index;
       New_Limit : U64)
    with
-     Pre  => Is_Valid_Manager (M) and then M.Streams (Idx).State /= Unused,
-     Post => Is_Valid_Manager (M)
-       and then M.Streams (Idx).Send_Max_Offset >= M'Old.Streams (Idx).Send_Max_Offset
-       and then M.Streams (Idx).Send_Max_Offset >= New_Limit;
+     Global => null,
+     Pre    => Is_Valid_Manager (M) and then M.Streams (Idx).State /= Unused,
+     Post   => Is_Valid_Manager (M)
+       and then M.Streams (Idx).Send_Max_Offset =
+                  U64'Max (M'Old.Streams (Idx).Send_Max_Offset, New_Limit)
+       and then (for all J in Stream_Index =>
+                   (if J /= Idx then M.Streams (J) = M'Old.Streams (J)))
+       and then M.Conn_Max_Data_Send = M'Old.Conn_Max_Data_Send;
 
    --  Configure separate bidirectional/unidirectional & send/recv limits from TPs.
    procedure Configure_Limits
@@ -662,18 +683,36 @@ package Sparquic.Stream is
      Pre  => Is_Valid_Manager (M) and then Is_Valid_Pool (Pool),
      Post => Is_Valid_Manager (M)
        and then Is_Valid_Pool (Pool)
+       --  RFC 9000 §4.6: never open beyond the peer's MAX_STREAMS limit.
+       and then (if (if Is_Uni then M'Old.Next_Local_Uni_Count >= M'Old.Send_Max_Streams_Uni
+                     else M'Old.Next_Local_Bidi_Count >= M'Old.Send_Max_Streams_Bidi)
+                 then Status = Table_Full and then M.Streams = M'Old.Streams)
        and then (if Status = Ok then
                    M.Streams (Idx).State /= Unused
-                   and then M.Streams (Idx).ID = Stream_ID);
+                   and then M.Streams (Idx).ID = Stream_ID
+                   --  RFC 9000 §2.1: stream ID = 4 * count + initiator/direction type.
+                   and then Stream_ID =
+                              (if Is_Uni then M'Old.Next_Local_Uni_Count
+                               else M'Old.Next_Local_Bidi_Count) * 4
+                              + (if Is_Server then (if Is_Uni then 3 else 1)
+                                 else (if Is_Uni then 2 else 0)));
 
-   --  Monotonically raise remote MAX_STREAMS limit (bidi or uni <= 2^60).
+   --  Monotonically raise remote MAX_STREAMS limit (bidi or uni <= 2^60, RFC 9000 §19.11).
    procedure Update_Max_Streams
      (M       : in out Stream_Manager;
       Is_Bidi : Boolean;
       New_Max : U64)
    with
-     Pre  => Is_Valid_Manager (M) and then New_Max <= Protocol_Max_Streams,
-     Post => Is_Valid_Manager (M);
+     Global => null,
+     Pre    => Is_Valid_Manager (M) and then New_Max <= Protocol_Max_Streams,
+     Post   => Is_Valid_Manager (M)
+       and then M.Streams = M'Old.Streams
+       and then (if Is_Bidi then
+                   M.Send_Max_Streams_Bidi = U64'Max (M'Old.Send_Max_Streams_Bidi, New_Max)
+                   and then M.Send_Max_Streams_Uni = M'Old.Send_Max_Streams_Uni
+                 else
+                   M.Send_Max_Streams_Uni = U64'Max (M'Old.Send_Max_Streams_Uni, New_Max)
+                   and then M.Send_Max_Streams_Bidi = M'Old.Send_Max_Streams_Bidi);
 
    --  Process incoming MAX_STREAM_DATA by wire Stream_ID.
    procedure Update_Max_Stream_Data_By_ID

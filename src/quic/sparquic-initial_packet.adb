@@ -101,6 +101,7 @@ package body Sparquic.Initial_Packet is
       Pos := Pos + W;
 
       for I in 1 .. Token.Length loop
+         pragma Loop_Invariant (Out_Packet.Data (1 .. 5) = Out_Packet.Data'Loop_Entry (1 .. 5));
          Out_Packet.Data (Pos + I - 1) := Token.Data (I);
       end loop;
       Pos := Pos + Token.Length;
@@ -146,23 +147,36 @@ package body Sparquic.Initial_Packet is
             Tag        => Tag);
 
          for I in 1 .. Final_Len loop
+            pragma Loop_Invariant (Out_Packet.Data (1 .. 5) = Out_Packet.Data'Loop_Entry (1 .. 5));
             Out_Packet.Data (CT_Start + I - 1) := CT_Buf (I);
          end loop;
          for I in 1 .. Tag_Size loop
+            pragma Loop_Invariant (Out_Packet.Data (1 .. 5) = Out_Packet.Data'Loop_Entry (1 .. 5));
             Out_Packet.Data (CT_End + I) := Tag (I);
          end loop;
       end;
 
       --  6. Apply RFC 9001 Section 5.4 Header Protection
       Out_Packet.Length := Total_Len;
-      Apply_Header_Protection
-        (HP_Key         => Keys.HP,
-         Is_Long_Header => True,
-         PN_Offset      => PN_Offset,
-         PN_Len         => PN_Len,
-         Buf            => Out_Packet.Data,
-         Packet_Len     => Total_Len,
-         Status         => St);
+      declare
+         Hdr_1 : constant Byte := Out_Packet.Data (1) with Ghost;
+      begin
+         Apply_Header_Protection
+           (HP_Key         => Keys.HP,
+            Is_Long_Header => True,
+            PN_Offset      => PN_Offset,
+            PN_Len         => PN_Len,
+            Buf            => Out_Packet.Data,
+            Packet_Len     => Total_Len,
+            Status         => St);
+         if St = Ok then
+            pragma Assert ((Out_Packet.Data (1) and 16#C0#) = (Hdr_1 and 16#C0#));
+            pragma Assert ((Out_Packet.Data (1) and 16#30#) = (Hdr_1 and 16#30#));
+            pragma Assert
+              (Bits_To_Packet_Type_Ver (Out_Packet.Data (1), Version) =
+                 Bits_To_Packet_Type_Ver (Hdr_1, Version));
+         end if;
+      end;
 
       if St /= Ok then
          Out_Packet := Empty_Datagram;
@@ -418,17 +432,37 @@ package body Sparquic.Initial_Packet is
       Out_Token.Length := 25 + Original_DCID.Length;
       Out_Token.Data (1) := Byte (Original_DCID.Length);
       for I in 1 .. Original_DCID.Length loop
-         pragma Loop_Invariant (Out_Token.Length = 25 + Original_DCID.Length);
+         pragma Loop_Invariant
+           (Out_Token.Length = 25 + Original_DCID.Length
+            and then Out_Token.Data (1) = Byte (Original_DCID.Length)
+            and then (for all J in 1 .. I - 1 =>
+                        Out_Token.Data (1 + J) = Original_DCID.Data (J)));
          Out_Token.Data (1 + I) := Original_DCID.Data (I);
       end loop;
       for I in 0 .. 7 loop
-         pragma Loop_Invariant (Out_Token.Length = 25 + Original_DCID.Length);
+         pragma Loop_Invariant
+           (Out_Token.Length = 25 + Original_DCID.Length
+            and then Out_Token.Data (1) = Byte (Original_DCID.Length)
+            and then (for all J in 1 .. Original_DCID.Length =>
+                        Out_Token.Data (1 + J) = Original_DCID.Data (J))
+            and then (for all J in 0 .. I - 1 =>
+                        Out_Token.Data (2 + Original_DCID.Length + J) =
+                          Byte ((Issued_Sec / (2**(8 * (7 - J)))) mod 256)));
          Out_Token.Data (2 + Original_DCID.Length + I) :=
            Byte ((Issued_Sec / (2**(8 * (7 - I)))) mod 256);
       end loop;
       MAC := Compute_Retry_MAC (Secret, Client_Peer, Retry_SCID, Original_DCID, Issued_Sec);
       for I in 1 .. 16 loop
-         pragma Loop_Invariant (Out_Token.Length = 25 + Original_DCID.Length);
+         pragma Loop_Invariant
+           (Out_Token.Length = 25 + Original_DCID.Length
+            and then Out_Token.Data (1) = Byte (Original_DCID.Length)
+            and then (for all J in 1 .. Original_DCID.Length =>
+                        Out_Token.Data (1 + J) = Original_DCID.Data (J))
+            and then (for all J in 0 .. 7 =>
+                        Out_Token.Data (2 + Original_DCID.Length + J) =
+                          Byte ((Issued_Sec / (2**(8 * (7 - J)))) mod 256))
+            and then (for all J in 1 .. I - 1 =>
+                        Out_Token.Data (9 + Original_DCID.Length + J) = MAC (J)));
          Out_Token.Data (9 + Original_DCID.Length + I) := MAC (I);
       end loop;
    end Build_Retry_Token;
@@ -462,7 +496,10 @@ package body Sparquic.Initial_Packet is
 
       Original_DCID.Length := ODCID_Len;
       for I in 1 .. ODCID_Len loop
-         pragma Loop_Invariant (Original_DCID.Length = ODCID_Len);
+         pragma Loop_Invariant
+           (Original_DCID.Length = ODCID_Len
+            and then (for all J in 1 .. I - 1 =>
+                        Original_DCID.Data (J) = In_Token.Data (1 + J)));
          Original_DCID.Data (I) := In_Token.Data (1 + I);
       end loop;
 
@@ -486,6 +523,25 @@ package body Sparquic.Initial_Packet is
          Original_DCID := Empty_CID;
       end if;
    end Verify_Retry_Token;
+
+   procedure Lemma_Retry_Token_Roundtrip
+     (Secret        : Retry_Secret_Key;
+      Client_Peer   : Endpoint;
+      Retry_SCID    : Connection_ID;
+      Original_DCID : Connection_ID;
+      Issued_Sec    : U64;
+      Now_Sec       : U64;
+      Max_Age_Sec   : U64)
+   is
+      Tok : Initial_Token;
+      Rec : Connection_ID;
+      Ok  : Boolean;
+   begin
+      Build_Retry_Token
+        (Secret, Client_Peer, Retry_SCID, Original_DCID, Tok, Issued_Sec);
+      Verify_Retry_Token
+        (Secret, Client_Peer, Retry_SCID, Tok, Rec, Ok, Now_Sec, Max_Age_Sec);
+   end Lemma_Retry_Token_Roundtrip;
 
    --  RFC 9369 Section 3.3.3 Retry Integrity AEAD Key & Nonce (QUIC v2)
    Retry_Integrity_Key_V2 : constant AES128_Key :=
@@ -533,6 +589,7 @@ package body Sparquic.Initial_Packet is
 
       for I in 1 .. Token.Length loop
          pragma Loop_Invariant (Hdr_W + Token.Length + 16 <= Max_Datagram_Size);
+         pragma Loop_Invariant (Out_Packet.Data (1 .. 5) = Out_Packet.Data'Loop_Entry (1 .. 5));
          Out_Packet.Data (Hdr_W + I) := Token.Data (I);
       end loop;
       Hdr_Tok_L  := Hdr_W + Token.Length;
@@ -565,6 +622,7 @@ package body Sparquic.Initial_Packet is
 
       for I in 1 .. 16 loop
          pragma Loop_Invariant (Hdr_Tok_L + 16 <= Max_Datagram_Size);
+         pragma Loop_Invariant (Out_Packet.Data (1 .. 5) = Out_Packet.Data'Loop_Entry (1 .. 5));
          Out_Packet.Data (Hdr_Tok_L + I) := Tag (I);
       end loop;
 

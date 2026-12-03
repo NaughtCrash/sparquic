@@ -68,26 +68,48 @@ package Sparquic.Session is
          (if not T.Entries (I).Active then T.Entries (I) = Empty_Entry))
       and then Has_Unique_Peers (T)
       and then T.Count = Count_Active (T))
-   with Ghost;
+   with Ghost, Global => null;
+
+   --  Abstract peer-to-session lookup predicate: Entry E is the unique active
+   --  mapping for Peer in valid table T.
+   function Maps_Peer_To
+     (T    : Session_Table;
+      Peer : Endpoint;
+      E    : Session_Entry) return Boolean
+   is
+     (Contains_Peer (T, Peer)
+      and then (for all I in Session_Index =>
+                  (if T.Entries (I).Active and then T.Entries (I).Peer = Peer
+                   then T.Entries (I) = E)))
+   with Ghost, Global => null;
 
    procedure Initialize (T : out Session_Table) with
-     Post => T.Count = 0
+     Global  => null,
+     Depends => (T => null),
+     Post    => T.Count = 0
        and then Is_Valid_Table (T)
        and then (for all I in Session_Index => T.Entries (I) = Empty_Entry);
 
+   --  Sound and complete peer lookup over Session_Table.
    procedure Find_Peer
      (T     : Session_Table;
       Peer  : Endpoint;
       Found : out Boolean;
       Idx   : out Session_Index)
    with
+     Global         => null,
+     Depends        => ((Found, Idx) => (T, Peer)),
+     Post           => Found = Contains_Peer (T, Peer),
      Contract_Cases =>
        (Contains_Peer (T, Peer) =>
           Found
           and then T.Entries (Idx).Active
-          and then T.Entries (Idx).Peer = Peer,
+          and then T.Entries (Idx).Peer = Peer
+          and then (for all J in 1 .. Idx - 1 =>
+                      not (T.Entries (J).Active and then T.Entries (J).Peer = Peer)),
         others =>
-          not Found);
+          not Found
+          and then Idx = Session_Index'First);
 
    procedure Upsert_Peer
      (T      : in out Session_Table;
@@ -95,6 +117,8 @@ package Sparquic.Session is
       Idx    : out Session_Index;
       Status : out Status_Code)
    with
+     Global         => null,
+     Depends        => ((T, Idx, Status) => (T, Peer)),
      Pre            => Is_Valid_Table (T),
      Post           => Is_Valid_Table (T),
      Contract_Cases =>
@@ -105,22 +129,33 @@ package Sparquic.Session is
           and then T.Entries (Idx).Peer = Peer,
         not Contains_Peer (T, Peer) and then T.Count < Max_Sessions =>
           Status = Ok
+          and then not T'Old.Entries (Idx).Active
           and then T.Count = T'Old.Count + 1
-          and then T.Entries (Idx).Active
-          and then T.Entries (Idx).Peer = Peer
-          and then T.Entries (Idx).State = Active_UDP
+          and then T.Entries (Idx) =
+            (Active     => True,
+             Peer       => Peer,
+             State      => Active_UDP,
+             Packets_Rx => 0,
+             Packets_Tx => 0,
+             Bytes_Rx   => 0,
+             Bytes_Tx   => 0)
+          and then (for all J in 1 .. Idx - 1 => T'Old.Entries (J).Active)
           and then (for all J in Session_Index =>
                       (if J /= Idx then T.Entries (J) = T'Old.Entries (J))),
         others =>
-          Status = Table_Full and then T = T'Old);
+          Status = Table_Full
+          and then Idx = Session_Index'First
+          and then T = T'Old);
 
    procedure Record_Rx
      (T          : in out Session_Table;
       Idx        : Session_Index;
       Byte_Count : Datagram_Length)
    with
-     Pre  => Is_Valid_Table (T) and then T.Entries (Idx).Active,
-     Post => Is_Valid_Table (T)
+     Global  => null,
+     Depends => (T => (T, Idx, Byte_Count)),
+     Pre     => Is_Valid_Table (T) and then T.Entries (Idx).Active,
+     Post    => Is_Valid_Table (T)
        and then T.Count = T'Old.Count
        and then T.Entries (Idx) =
          (T'Old.Entries (Idx) with delta
@@ -134,8 +169,10 @@ package Sparquic.Session is
       Idx        : Session_Index;
       Byte_Count : Datagram_Length)
    with
-     Pre  => Is_Valid_Table (T) and then T.Entries (Idx).Active,
-     Post => Is_Valid_Table (T)
+     Global  => null,
+     Depends => (T => (T, Idx, Byte_Count)),
+     Pre     => Is_Valid_Table (T) and then T.Entries (Idx).Active,
+     Post    => Is_Valid_Table (T)
        and then T.Count = T'Old.Count
        and then T.Entries (Idx) =
          (T'Old.Entries (Idx) with delta
@@ -149,14 +186,21 @@ package Sparquic.Session is
       Peer   : Endpoint;
       Status : out Status_Code)
    with
+     Global         => null,
+     Depends        => ((T, Status) => (T, Peer)),
      Pre            => Is_Valid_Table (T),
      Post           => Is_Valid_Table (T),
      Contract_Cases =>
        (Contains_Peer (T, Peer) =>
           Status = Ok
           and then not Contains_Peer (T, Peer)
-          and then T.Count = T'Old.Count - 1,
+          and then T.Count = T'Old.Count - 1
+          and then (for all J in Session_Index =>
+                      (if T'Old.Entries (J).Active and then T'Old.Entries (J).Peer = Peer
+                       then T.Entries (J) = Empty_Entry
+                       else T.Entries (J) = T'Old.Entries (J))),
         others =>
-          Status = Peer_Not_Found and then T = T'Old);
+          Status = Peer_Not_Found
+          and then T = T'Old);
 
 end Sparquic.Session;

@@ -1929,3 +1929,119 @@ func TestSustainedCapacityExhaustionAndRecovery(t *testing.T) {
 		}
 	}
 }
+
+func appendQPACKPlainCookie(dst []byte, val string) []byte {
+	dst = append(dst, 0x55) // Static table index 5 ("cookie")
+	n := len(val)
+	if n < 127 {
+		dst = append(dst, byte(n))
+	} else {
+		dst = append(dst, 0x7F)
+		rem := n - 127
+		for rem >= 128 {
+			dst = append(dst, byte(0x80|(rem&0x7F)))
+			rem >>= 7
+		}
+		dst = append(dst, byte(rem))
+	}
+	return append(dst, val...)
+}
+
+func TestHTTP3LargeCookiesAndFieldSectionLimits(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	c, err := quic.DialAddr(ctx, serverAddrV4(), makeTLSConfig(t, "h3"), makeQUICConfig())
+	if err != nil {
+		t.Fatalf("H3 large-cookie dial failed: %v", err)
+	}
+	defer c.CloseWithError(0, "done")
+
+	ctrl, err := c.OpenUniStreamSync(ctx)
+	if err != nil {
+		t.Fatalf("open H3 control stream failed: %v", err)
+	}
+	_, _ = ctrl.Write([]byte{0x00, 0x04, 0x00})
+
+	sendCookiesReq := func(path string, cookieSizes []int, chunkSize int) ([]byte, error) {
+		qpack := []byte{
+			0x00, 0x00, 0xD1, 0xD7,
+			0x50, 0x09, 'l', 'o', 'c', 'a', 'l', 'h', 'o', 's', 't',
+			0x51, byte(len(path)),
+		}
+		qpack = append(qpack, path...)
+		for i, sz := range cookieSizes {
+			v := fmt.Sprintf("sid%d=", i) + strings.Repeat("k", sz-5)
+			qpack = appendQPACKPlainCookie(qpack, v)
+		}
+		var frame []byte
+		frame = appendQUICVarInt(frame, 0x01)
+		frame = appendQUICVarInt(frame, uint64(len(qpack)))
+		frame = append(frame, qpack...)
+
+		s, sErr := c.OpenStreamSync(ctx)
+		if sErr != nil {
+			return nil, sErr
+		}
+		if chunkSize <= 0 {
+			if _, wErr := s.Write(frame); wErr != nil {
+				return nil, wErr
+			}
+		} else {
+			for off := 0; off < len(frame); off += chunkSize {
+				end := off + chunkSize
+				if end > len(frame) {
+					end = len(frame)
+				}
+				if _, wErr := s.Write(frame[off:end]); wErr != nil {
+					return nil, wErr
+				}
+				time.Sleep(2 * time.Millisecond)
+			}
+		}
+		_ = s.Close()
+		return io.ReadAll(s)
+	}
+
+	// 1. Single 600B and 1,000B session cookies succeed (200 OK)
+	for _, sz := range []int{513, 750, 1000} {
+		raw, rErr := sendCookiesReq("/cookie-ok", []int{sz}, 0)
+		if rErr != nil || !bytes.Contains(raw, []byte("ECHO: /cookie-ok")) {
+			t.Fatalf("%d-byte cookie failed: err=%v raw=%q", sz, rErr, raw)
+		}
+	}
+
+	// 2. Four 450-byte cookies (~1,980B uncompressed, multi-packet) succeed both intact and 400B-chunked
+	for _, chunk := range []int{0, 400} {
+		raw, rErr := sendCookiesReq("/four-cookies", []int{450, 450, 450, 450}, chunk)
+		if rErr != nil || !bytes.Contains(raw, []byte("ECHO: /four-cookies")) {
+			t.Fatalf("four 450B cookies (chunk=%d) failed: err=%v raw=%q", chunk, rErr, raw)
+		}
+	}
+
+	// 3. Twelve 1,000-byte cookies (~12.6 KiB <= 16 KiB SETTINGS_MAX_FIELD_SECTION_SIZE) across 10+ packets succeed
+	twelve := make([]int, 12)
+	for i := range twelve {
+		twelve[i] = 1000
+	}
+	raw12, err12 := sendCookiesReq("/twelve-1k", twelve, 900)
+	if err12 != nil || !bytes.Contains(raw12, []byte("ECHO: /twelve-1k")) {
+		t.Fatalf("twelve 1000B cookies (~12.6 KiB) failed: err=%v raw=%q", err12, raw12)
+	}
+
+	// 4. Oversized >16 KiB valid QPACK field section returns HTTP 431 without killing the HTTP/3 connection!
+	seventeen := make([]int, 17)
+	for i := range seventeen {
+		seventeen[i] = 1000
+	}
+	raw431, err431 := sendCookiesReq("/too-big", seventeen, 1100)
+	if err431 != nil || !bytes.Contains(raw431, []byte("431")) {
+		t.Fatalf("oversized >16 KiB cookie request expected 431 response without connection close, got err=%v raw=%q", err431, raw431)
+	}
+
+	// 5. Subsequent request on the SAME HTTP/3 connection still succeeds (connection was NOT closed!)
+	rawAfter, errAfter := sendCookiesReq("/still-alive", []int{600}, 0)
+	if errAfter != nil || !bytes.Contains(rawAfter, []byte("ECHO: /still-alive")) {
+		t.Fatalf("follow-up request on same H3 connection after 431 failed: err=%v raw=%q", errAfter, rawAfter)
+	}
+}

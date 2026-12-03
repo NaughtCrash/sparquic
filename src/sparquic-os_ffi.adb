@@ -541,6 +541,31 @@ package body Sparquic.OS_FFI is
       return Ada.Command_Line.Argument_Count;
    end FFI_Arg_Count;
 
+   function Spec_CLI_Arg (Idx : Positive) return Ghost_CLI_Arg is
+      Res : Ghost_CLI_Arg :=
+        (Buf => [others => ' '], Len => 0, Truncated => False);
+   begin
+      if Idx <= Ada.Command_Line.Argument_Count then
+         declare
+            Arg : constant String := Ada.Command_Line.Argument (Idx);
+         begin
+            if Arg'Length <= Max_CLI_Arg_Len then
+               for K in 1 .. Arg'Length loop
+                  Res.Buf (K) := Arg (Arg'First + K - 1);
+               end loop;
+               Res.Len := Arg'Length;
+            else
+               for K in 1 .. Max_CLI_Arg_Len loop
+                  Res.Buf (K) := Arg (Arg'First + K - 1);
+               end loop;
+               Res.Len       := Max_CLI_Arg_Len;
+               Res.Truncated := True;
+            end if;
+         end;
+      end if;
+      return Res;
+   end Spec_CLI_Arg;
+
    function FFI_Arg_Is_Nonempty (Idx : Positive) return Boolean is
    begin
       if Idx <= Ada.Command_Line.Argument_Count then
@@ -658,6 +683,8 @@ package body Sparquic.OS_FFI is
       if Rc = 0 and then Out_L > 0 and then Natural (Out_L) <= Buf'Length then
          Length := Natural (Out_L);
          Loaded := True;
+      else
+         Buf := [others => 0];
       end if;
    end FFI_Load_Cert_Path;
 
@@ -672,6 +699,9 @@ package body Sparquic.OS_FFI is
       Seed   := [others => 0];
       Rc     := C_Load_Key_File (Path_C (Path_C'First)'Address, Seed (Seed'First)'Address);
       Loaded := (Rc = 0);
+      if not Loaded then
+         Seed := [others => 0];
+      end if;
    end FFI_Load_Key_Path;
 
    procedure FFI_Load_Any_Key_Path
@@ -707,6 +737,9 @@ package body Sparquic.OS_FFI is
          RSA_Len  := Natural (Out_RL);
          Key_Kind := Natural (Out_K);
          Loaded   := True;
+      else
+         Seed    := [others => 0];
+         RSA_DER := [others => 0];
       end if;
    end FFI_Load_Any_Key_Path;
 
@@ -731,6 +764,8 @@ package body Sparquic.OS_FFI is
       if Rc = 0 and then Out_L > 0 and then Natural (Out_L) <= Buf'Length then
          Length := Natural (Out_L);
          Loaded := True;
+      else
+         Buf := [others => 0];
       end if;
    end FFI_Load_Raw_Path;
 
@@ -766,6 +801,8 @@ package body Sparquic.OS_FFI is
          Bytes_Read := Natural (Out_R);
          Total_Size := U64 (Out_T);
          Found      := True;
+      else
+         Buf := [others => 0];
       end if;
    end FFI_Read_WWW_Path;
 

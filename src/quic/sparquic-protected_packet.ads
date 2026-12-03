@@ -47,11 +47,23 @@ package Sparquic.Protected_Packet is
       Status       : out Status_Code;
       Version      : U32 := QUIC_Version_1)
    with
-     Pre  => Plain_Frames'Length >= 1
+     Global => null,
+     Pre    => Plain_Frames'Length >= 1
        and then Plain_Frames'Length <= Max_Datagram_Size,
-     Post =>
-       (if Status = Ok then Out_Packet.Length >= 27
-        else Out_Packet = Empty_Datagram);
+     Post   =>
+       (Status in Ok | Buffer_Too_Small)
+       and then
+       (if Plain_Frames'Length <= Max_Datagram_Size - 69 then Status = Ok)
+       and then
+       (if Status = Ok then
+          Out_Packet.Length >= 27
+          and then (Out_Packet.Data (1) and 16#C0#) = 16#C0#
+          and then Bits_To_Packet_Type_Ver (Out_Packet.Data (1), Version) = Handshake
+          and then Decode_U32_BE
+                     (Out_Packet.Data (2), Out_Packet.Data (3),
+                      Out_Packet.Data (4), Out_Packet.Data (5)) = Version
+        else
+          Out_Packet = Empty_Datagram);
 
    procedure Parse_Protected_Handshake
      (Wire        : Datagram;
@@ -61,11 +73,16 @@ package Sparquic.Protected_Packet is
       Result      : out Parsed_Handshake;
       Status      : out Status_Code)
    with
-     Post =>
+     Global => null,
+     Post   =>
        (if Status = Ok then
           Result.Header.Packet_Type = Handshake
+          and then Is_Supported_QUIC_Version (Result.Header.Version)
+          and then (Result.Header.Type_Specific and 16#0C#) = 0
+          and then Natural (Result.Header.Type_Specific and 16#03#) + 1 = Result.PN_Len
           and then Result.Packet_Bytes >= 27
           and then Result.Packet_Bytes <= Wire.Length
+          and then Result.Payload.Length <= Result.Packet_Bytes - 20
         else
           Result = Empty_Parsed_Handshake);
 
@@ -81,11 +98,23 @@ package Sparquic.Protected_Packet is
       Status       : out Status_Code;
       Version      : U32 := QUIC_Version_1)
    with
-     Pre  => Plain_Frames'Length >= 1
+     Global => null,
+     Pre    => Plain_Frames'Length >= 1
        and then Plain_Frames'Length <= Max_Datagram_Size - 64,
-     Post =>
-       (if Status = Ok then Out_Packet.Length >= 23
-        else Out_Packet = Empty_Datagram);
+     Post   =>
+       (Status in Ok | Buffer_Too_Small)
+       and then
+       (if Plain_Frames'Length <= Max_Datagram_Size - 69 then Status = Ok)
+       and then
+       (if Status = Ok then
+          Out_Packet.Length >= 23
+          and then (Out_Packet.Data (1) and 16#C0#) = 16#C0#
+          and then Bits_To_Packet_Type_Ver (Out_Packet.Data (1), Version) = Zero_RTT
+          and then Decode_U32_BE
+                     (Out_Packet.Data (2), Out_Packet.Data (3),
+                      Out_Packet.Data (4), Out_Packet.Data (5)) = Version
+        else
+          Out_Packet = Empty_Datagram);
 
    --  Parse, unprotect, decrypt, and authenticate a QUIC 0-RTT packet.
    procedure Parse_Protected_Zero_RTT
@@ -96,11 +125,16 @@ package Sparquic.Protected_Packet is
       Result      : out Parsed_Handshake;
       Status      : out Status_Code)
    with
-     Post =>
+     Global => null,
+     Post   =>
        (if Status = Ok then
           Result.Header.Packet_Type = Zero_RTT
+          and then Is_Supported_QUIC_Version (Result.Header.Version)
+          and then (Result.Header.Type_Specific and 16#0C#) = 0
+          and then Natural (Result.Header.Type_Specific and 16#03#) + 1 = Result.PN_Len
           and then Result.Packet_Bytes >= 23
           and then Result.Packet_Bytes <= Wire.Length
+          and then Result.Payload.Length <= Result.Packet_Bytes - 20
         else
           Result = Empty_Parsed_Handshake);
 
@@ -116,11 +150,23 @@ package Sparquic.Protected_Packet is
       Status           : out Status_Code;
       Grease_Fixed_Bit : Boolean := False)
    with
-     Pre  => Plain_Frames'Length >= 1
+     Global => null,
+     Pre    => Plain_Frames'Length >= 1
        and then Plain_Frames'Length <= Max_Datagram_Size,
-     Post =>
-       (if Status = Ok then Out_Packet.Length >= 21
-        else Out_Packet.Length = 0);
+     Post   =>
+       (Status in Ok | Buffer_Too_Small)
+       and then
+       (if Plain_Frames'Length <= Max_Datagram_Size - 41 then Status = Ok)
+       and then
+       (if Status = Ok then
+          Out_Packet.Length >= 21
+          and then (Out_Packet.Data (1) and 16#80#) = 0
+          and then (if not Grease_Fixed_Bit then (Out_Packet.Data (1) and 16#C0#) = 16#40#)
+          and then (((Out_Packet.Data (1) and 16#20#) /= 0) = Spin_Bit)
+          and then (for all I in 1 .. DCID.Length =>
+                      Out_Packet.Data (1 + I) = DCID.Data (I))
+        else
+          Out_Packet.Length = 0);
 
    procedure Build_Protected_Short
      (DCID             : Connection_ID;
@@ -134,11 +180,23 @@ package Sparquic.Protected_Packet is
       Status           : out Status_Code;
       Grease_Fixed_Bit : Boolean := False)
    with
-     Pre  => Plain_Frames'Length >= 1
+     Global => null,
+     Pre    => Plain_Frames'Length >= 1
        and then Plain_Frames'Length <= Max_Datagram_Size,
-     Post =>
-       (if Status = Ok then Out_Packet.Length >= 21
-        else Out_Packet = Empty_Datagram);
+     Post   =>
+       (Status in Ok | Buffer_Too_Small)
+       and then
+       (if Plain_Frames'Length <= Max_Datagram_Size - 41 then Status = Ok)
+       and then
+       (if Status = Ok then
+          Out_Packet.Length >= 21
+          and then (Out_Packet.Data (1) and 16#80#) = 0
+          and then (if not Grease_Fixed_Bit then (Out_Packet.Data (1) and 16#C0#) = 16#40#)
+          and then (((Out_Packet.Data (1) and 16#20#) /= 0) = Spin_Bit)
+          and then (for all I in 1 .. DCID.Length =>
+                      Out_Packet.Data (1 + I) = DCID.Data (I))
+        else
+          Out_Packet = Empty_Datagram);
 
    procedure Parse_Protected_Short_Into
      (Wire                    : Datagram;
@@ -150,8 +208,17 @@ package Sparquic.Protected_Packet is
       Status                  : out Status_Code;
       Allow_Greased_Fixed_Bit : Boolean := False)
    with
-     Post =>
-       (if Status /= Ok then Result.Payload.Length = 0);
+     Global => null,
+     Post   =>
+       (if Status = Ok then
+          Wire.Length >= 21 + Expected_DCID_Len
+          and then Result.Header.DCID.Length = Expected_DCID_Len
+          and then (Result.Header.Type_Specific and 16#18#) = 0
+          and then Natural (Result.Header.Type_Specific and 16#03#) + 1 = Result.PN_Len
+          and then Result.Payload.Length =
+                     Wire.Length - 1 - Expected_DCID_Len - Result.PN_Len - 16
+        else
+          Result.Payload.Length = 0);
 
    procedure Parse_Protected_Short
      (Wire                    : Datagram;
@@ -163,7 +230,16 @@ package Sparquic.Protected_Packet is
       Status                  : out Status_Code;
       Allow_Greased_Fixed_Bit : Boolean := False)
    with
-     Post =>
-       (if Status /= Ok then Result = Empty_Parsed_Short);
+     Global => null,
+     Post   =>
+       (if Status = Ok then
+          Wire.Length >= 21 + Expected_DCID_Len
+          and then Result.Header.DCID.Length = Expected_DCID_Len
+          and then (Result.Header.Type_Specific and 16#18#) = 0
+          and then Natural (Result.Header.Type_Specific and 16#03#) + 1 = Result.PN_Len
+          and then Result.Payload.Length =
+                     Wire.Length - 1 - Expected_DCID_Len - Result.PN_Len - 16
+        else
+          Result = Empty_Parsed_Short);
 
 end Sparquic.Protected_Packet;

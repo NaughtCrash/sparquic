@@ -8,7 +8,10 @@ package body Sparquic.AES_GCM is
       RK : AES_Round_Keys;
    begin
       AES_Expand_Key (Key, RK);
-      return AES_ECB_Block (RK, 10, Input);
+      Lemma_Spec_AES_ECB_Ext (RK, Spec_AES_RK (Key), 10, Input, Input);
+      return Res : constant AES128_Block := AES_ECB_Block (RK, 10, Input) do
+         pragma Assert (Res = Spec_AES_ECB (Spec_AES_RK (Key), 10, Input));
+      end return;
    end Encrypt_Block;
 
    function Encrypt_Block_256
@@ -17,7 +20,10 @@ package body Sparquic.AES_GCM is
       RK : AES_Round_Keys;
    begin
       AES_Expand_Key (Key, RK);
-      return AES_ECB_Block (RK, 14, Input);
+      Lemma_Spec_AES_ECB_Ext (RK, Spec_AES_RK (Key), 14, Input, Input);
+      return Res : constant AES128_Block := AES_ECB_Block (RK, 14, Input) do
+         pragma Assert (Res = Spec_AES_ECB (Spec_AES_RK (Key), 14, Input));
+      end return;
    end Encrypt_Block_256;
 
    procedure Seal_RK
@@ -68,7 +74,15 @@ package body Sparquic.AES_GCM is
       H  : AES128_Block;
    begin
       AES_Expand (Key, RK, H);
-      AES_GCM_Seal_RK (RK, 10, H, Nonce, AAD, Plaintext, Ciphertext, Tag);
+      Seal_RK (RK, 10, H, Nonce, AAD, Plaintext, Ciphertext, Tag);
+      Lemma_Spec_AES_GCM_Ext
+        (RK, Spec_AES_RK (Key), 10, H, Spec_AES_GCM_H (Key),
+         Nonce, Nonce, Normalize_Slice (AAD), Normalize_Slice (AAD),
+         Normalize_Slice (Plaintext), Normalize_Slice (Plaintext));
+      Lemma_Spec_AES_GCM_Ext
+        (RK, Spec_AES_RK (Key), 10, H, Spec_AES_GCM_H (Key),
+         Nonce, Nonce, Normalize_Slice (AAD), Normalize_Slice (AAD),
+         Normalize_Slice (Ciphertext), Normalize_Slice (Ciphertext));
    end Seal;
 
    procedure Seal_256
@@ -83,7 +97,15 @@ package body Sparquic.AES_GCM is
       H  : AES128_Block;
    begin
       AES_Expand (Key, RK, H);
-      AES_GCM_Seal_RK (RK, 14, H, Nonce, AAD, Plaintext, Ciphertext, Tag);
+      Seal_RK (RK, 14, H, Nonce, AAD, Plaintext, Ciphertext, Tag);
+      Lemma_Spec_AES_GCM_Ext
+        (RK, Spec_AES_RK (Key), 14, H, Spec_AES_GCM_H (Key),
+         Nonce, Nonce, Normalize_Slice (AAD), Normalize_Slice (AAD),
+         Normalize_Slice (Plaintext), Normalize_Slice (Plaintext));
+      Lemma_Spec_AES_GCM_Ext
+        (RK, Spec_AES_RK (Key), 14, H, Spec_AES_GCM_H (Key),
+         Nonce, Nonce, Normalize_Slice (AAD), Normalize_Slice (AAD),
+         Normalize_Slice (Ciphertext), Normalize_Slice (Ciphertext));
    end Seal_256;
 
    procedure Open
@@ -97,16 +119,13 @@ package body Sparquic.AES_GCM is
    is
       RK : AES_Round_Keys;
       H  : AES128_Block;
-      St : Status_Code;
    begin
       AES_Expand (Key, RK, H);
-      AES_GCM_Open_RK (RK, 10, H, Nonce, AAD, Ciphertext, Tag, Plaintext, St);
-      if St = Ok then
-         Status := Ok;
-      else
-         Plaintext := [others => 0];
-         Status    := Auth_Failed;
-      end if;
+      Open_RK (RK, 10, H, Nonce, AAD, Ciphertext, Tag, Plaintext, Status);
+      Lemma_Spec_AES_GCM_Ext
+        (RK, Spec_AES_RK (Key), 10, H, Spec_AES_GCM_H (Key),
+         Nonce, Nonce, Normalize_Slice (AAD), Normalize_Slice (AAD),
+         Normalize_Slice (Ciphertext), Normalize_Slice (Ciphertext));
    end Open;
 
    procedure Open_256
@@ -120,16 +139,42 @@ package body Sparquic.AES_GCM is
    is
       RK : AES_Round_Keys;
       H  : AES128_Block;
-      St : Status_Code;
    begin
       AES_Expand (Key, RK, H);
-      AES_GCM_Open_RK (RK, 14, H, Nonce, AAD, Ciphertext, Tag, Plaintext, St);
-      if St = Ok then
-         Status := Ok;
-      else
-         Plaintext := [others => 0];
-         Status    := Auth_Failed;
-      end if;
+      Open_RK (RK, 14, H, Nonce, AAD, Ciphertext, Tag, Plaintext, Status);
+      Lemma_Spec_AES_GCM_Ext
+        (RK, Spec_AES_RK (Key), 14, H, Spec_AES_GCM_H (Key),
+         Nonce, Nonce, Normalize_Slice (AAD), Normalize_Slice (AAD),
+         Normalize_Slice (Ciphertext), Normalize_Slice (Ciphertext));
    end Open_256;
+
+   procedure Lemma_AES128_GCM_Roundtrip
+     (Key       : AES128_Key;
+      Nonce     : GCM_Nonce;
+      AAD       : Byte_Array;
+      Plaintext : Byte_Array)
+   is
+      CT  : Byte_Array (1 .. Plaintext'Length) := [others => 0];
+      Dec : Byte_Array (1 .. Plaintext'Length) := [others => 0];
+      Tag : GCM_Tag;
+      St  : Status_Code;
+   begin
+      Seal (Key, Nonce, AAD, Plaintext, CT, Tag);
+      Lemma_Spec_AES_GCM_Ext
+        (Spec_AES_RK (Key), Spec_AES_RK (Key), 10,
+         Spec_AES_GCM_H (Key), Spec_AES_GCM_H (Key),
+         Nonce, Nonce, Normalize_Slice (AAD), Normalize_Slice (AAD),
+         Normalize_Slice (CT),
+         Spec_AES_GCM_CT
+           (Spec_AES_RK (Key), 10, Spec_AES_GCM_H (Key), Nonce,
+            Normalize_Slice (AAD), Normalize_Slice (Plaintext)));
+      Lemma_AES_GCM_CTR_Involution
+        (Spec_AES_RK (Key), 10, Spec_AES_GCM_H (Key), Nonce,
+         Normalize_Slice (AAD), Normalize_Slice (Plaintext));
+      Open (Key, Nonce, AAD, CT, Tag, Dec, St);
+      pragma Assert (St = Ok);
+      pragma Assert (Normalize_Slice (Dec) = Normalize_Slice (Plaintext));
+      pragma Assert (for all I in Plaintext'Range => Dec (I) = Plaintext (I));
+   end Lemma_AES128_GCM_Roundtrip;
 
 end Sparquic.AES_GCM;

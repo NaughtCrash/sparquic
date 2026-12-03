@@ -90,36 +90,60 @@ is
      (P   : HS_Pool_State;
       Idx : Conn_Index) return Saved_HS_Flight
    with
-     Pre => Is_Valid_HS_Pool (P);
+     Global => null,
+     Pre    => Is_Valid_HS_Pool (P);
 
    procedure Init_HS_Pool (P : out HS_Pool_State) with
-     Post => Is_Valid_HS_Pool (P)
-       and then Active_HS_Count (P) = 0;
+     Global => null,
+     Post   => Is_Valid_HS_Pool (P)
+       and then Active_HS_Count (P) = 0
+       and then P.High_Water = 0
+       and then (for all J in Conn_Index => Slot_Of (P, J) = 0);
 
    procedure Alloc_Slot_For_Conn
      (P     : in out HS_Pool_State;
       Idx   : Conn_Index;
       Found : out Boolean)
    with
-     Pre  => Is_Valid_HS_Pool (P),
-     Post => Is_Valid_HS_Pool (P)
-       and then (if Found then Slot_Of (P, Idx) > 0 else Slot_Of (P, Idx) = 0);
+     Global => null,
+     Pre    => Is_Valid_HS_Pool (P),
+     Post   => Is_Valid_HS_Pool (P)
+       and then (if Found then Slot_Of (P, Idx) > 0 else Slot_Of (P, Idx) = 0)
+       --  Isolation: no other connection's slot mapping changes.
+       and then (for all J in Conn_Index =>
+                   (if J /= Idx then Slot_Of (P, J) = Slot_Of (P'Old, J)))
+       --  Availability: allocation always succeeds while the high-water mark has room.
+       and then (if P'Old.High_Water < Max_HS_Pool_Slots then Found)
+       and then P.High_Water >= P'Old.High_Water;
 
    procedure Release_Slot_For_Conn
      (P   : in out HS_Pool_State;
       Idx : Conn_Index)
    with
-     Pre  => Is_Valid_HS_Pool (P),
-     Post => Is_Valid_HS_Pool (P) and then Slot_Of (P, Idx) = 0;
+     Global => null,
+     Pre    => Is_Valid_HS_Pool (P),
+     Post   => Is_Valid_HS_Pool (P)
+       and then Slot_Of (P, Idx) = 0
+       and then (for all J in Conn_Index =>
+                   (if J /= Idx then Slot_Of (P, J) = Slot_Of (P'Old, J)))
+       and then P.High_Water = P'Old.High_Water
+       and then Active_HS_Count (P) <= Active_HS_Count (P'Old);
 
    procedure Set_Flight_Init
      (P   : in out HS_Pool_State;
       Idx : Conn_Index;
       Pkt : Datagram)
    with
-     Pre  => Is_Valid_HS_Pool (P) and then Slot_Of (P, Idx) > 0,
-     Post => Slot_Of (P, Idx) = Slot_Of (P, Idx)'Old
-       and then Is_Valid_HS_Pool (P);
+     Global => null,
+     Pre    => Is_Valid_HS_Pool (P) and then Slot_Of (P, Idx) > 0,
+     Post   => Slot_Of (P, Idx) = Slot_Of (P, Idx)'Old
+       and then Is_Valid_HS_Pool (P)
+       and then P.Slot_Map = P'Old.Slot_Map
+       and then Get_Flight (P, Idx) =
+                  (Get_Flight (P'Old, Idx) with delta Init => From_Datagram (Pkt))
+       and then (for all J in Conn_Index =>
+                   (if Slot_Of (P, J) /= Slot_Of (P, Idx) then
+                      Get_Flight (P, J) = Get_Flight (P'Old, J)));
 
    procedure Set_Flight_All
      (P        : in out HS_Pool_State;
@@ -130,9 +154,20 @@ is
       Out_HS_3 : Datagram;
       Out_HS_4 : Datagram)
    with
-     Pre  => Is_Valid_HS_Pool (P) and then Slot_Of (P, Idx) > 0,
-     Post => Slot_Of (P, Idx) = Slot_Of (P, Idx)'Old
-       and then Is_Valid_HS_Pool (P);
+     Global => null,
+     Pre    => Is_Valid_HS_Pool (P) and then Slot_Of (P, Idx) > 0,
+     Post   => Slot_Of (P, Idx) = Slot_Of (P, Idx)'Old
+       and then Is_Valid_HS_Pool (P)
+       and then P.Slot_Map = P'Old.Slot_Map
+       and then Get_Flight (P, Idx) =
+                  (Init => From_Datagram (Out_Init),
+                   HS_1 => From_Datagram (Out_HS_1),
+                   HS_2 => From_Datagram (Out_HS_2),
+                   HS_3 => From_Datagram (Out_HS_3),
+                   HS_4 => From_Datagram (Out_HS_4))
+       and then (for all J in Conn_Index =>
+                   (if Slot_Of (P, J) /= Slot_Of (P, Idx) then
+                      Get_Flight (P, J) = Get_Flight (P'Old, J)));
 
    procedure Run_Accept_Initial_0RTT
      (P                  : in out HS_Pool_State;

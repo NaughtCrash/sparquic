@@ -28,6 +28,7 @@ package body Sparquic.Server is
      Post => D.Length = Text'Length
        and then (for all I in 0 .. Text'Length - 1 =>
                    D.Data (1 + I) = Byte (Character'Pos (Text (Text'First + I))))
+       and then Has_Zero_Unused_Tail (D)
    is
    begin
       D := Empty_Datagram;
@@ -38,6 +39,8 @@ package body Sparquic.Server is
          pragma Loop_Invariant
            (for all J in 0 .. I =>
               D.Data (1 + J) = Byte (Character'Pos (Text (Text'First + J))));
+         pragma Loop_Invariant
+           (for all J in D.Length + 1 .. Max_Datagram_Size => D.Data (J) = 0);
       end loop;
    end Set_Literal;
 
@@ -62,8 +65,9 @@ package body Sparquic.Server is
       Should_Reply : out Boolean;
       Status       : out Status_Code)
    is
-      Copy_Len : Natural;
-      Sess_Idx : Session_Index;
+      Copy_Len     : Natural;
+      Sess_Idx     : Session_Index;
+      Old_Sessions : constant Session_Table := Ctx.Sessions with Ghost;
    begin
       Reply        := Empty_Datagram;
       Should_Reply := False;
@@ -103,6 +107,9 @@ package body Sparquic.Server is
               (for all J in 0 .. I - 1 =>
                  Reply.Data (1 + J) =
                    Byte (Character'Pos (Echo_Prefix (Echo_Prefix'First + J))));
+            pragma Loop_Invariant
+              (for all J in Reply.Length + 1 .. Max_Datagram_Size =>
+                 Reply.Data (J) = 0);
             Reply.Data (1 + I) := Byte (Character'Pos (Echo_Prefix (Echo_Prefix'First + I)));
          end loop;
 
@@ -115,6 +122,9 @@ package body Sparquic.Server is
             pragma Loop_Invariant
               (for all J in 0 .. I - 1 =>
                  Reply.Data (Echo_Prefix_Len + 1 + J) = Request.Data (1 + J));
+            pragma Loop_Invariant
+              (for all J in Reply.Length + 1 .. Max_Datagram_Size =>
+                 Reply.Data (J) = 0);
             Reply.Data (Echo_Prefix_Len + 1 + I) := Request.Data (1 + I);
          end loop;
 
@@ -124,6 +134,19 @@ package body Sparquic.Server is
       if Should_Reply then
          Record_Tx (Ctx.Sessions, Sess_Idx, Reply.Length);
          Ctx.Total_Replies := Saturating_Add (Ctx.Total_Replies, 1);
+         pragma Assert
+           (for all J in Session_Index =>
+              (if J /= Sess_Idx then Ctx.Sessions.Entries (J) = Old_Sessions.Entries (J)));
+         pragma Assert
+           (if Contains_Peer (Old_Sessions, Peer) then
+              Ctx.Sessions.Entries (Sess_Idx) =
+                Spec_Updated_Session
+                  (True, Old_Sessions.Entries (Sess_Idx), Peer, Request.Length, Reply.Length)
+            else
+              not Old_Sessions.Entries (Sess_Idx).Active
+              and then Ctx.Sessions.Entries (Sess_Idx) =
+                Spec_Updated_Session
+                  (False, Empty_Entry, Peer, Request.Length, Reply.Length));
       end if;
 
       Status := Ok;

@@ -159,6 +159,7 @@ package body Sparquic.HTTP3 is
 
       for I in 1 .. P_Pos - 1 loop
          pragma Loop_Invariant (Out_Pos + (P_Pos - 1) - 1 <= Buf'Last);
+         pragma Loop_Invariant (Buf (1) = 16#00# and then Buf (2) = 16#04#);
          Buf (Out_Pos + I - 1) := Pay (I);
       end loop;
 
@@ -350,7 +351,7 @@ package body Sparquic.HTTP3 is
       Encode_H3_Frame (H3_Frame_Priority_Update_Req, Pay (1 .. Pos - 1), Buf, Written, Status);
    end Encode_Priority_Update_Frame;
 
-   function Is_Valid_H3_Request_Headers (H : Decoded_Headers) return Boolean is
+   function Is_Valid_H3_Summary_Headers (H : Request_Header_Summary) return Boolean is
       Is_Connect : constant Boolean :=
         (H.Has_Method
          and then H.Method_Len = 7
@@ -423,9 +424,9 @@ package body Sparquic.HTTP3 is
          end if;
          return True;
       end if;
-   end Is_Valid_H3_Request_Headers;
+   end Is_Valid_H3_Summary_Headers;
 
-   function Is_Valid_H3_Trailer_Headers (H : Decoded_Headers) return Boolean is
+   function Is_Valid_H3_Summary_Trailers (H : Request_Header_Summary) return Boolean is
      (not H.Semantic_Error
       and then not H.Has_Method
       and then not H.Has_Scheme
@@ -435,6 +436,20 @@ package body Sparquic.HTTP3 is
       and then not H.Has_Protocol
       and then not H.Has_Status
       and then not H.Has_Content_Length);
+
+   procedure Check_QPACK_Decompression
+     (Buf    : Byte_Array;
+      Status : out Status_Code)
+   with
+     Pre => Buf'Last < Positive'Last
+   is
+      Dummy_Hdrs : Request_Header_Summary;
+   begin
+      Decode_Request_Field_Section (Buf, Dummy_Hdrs, Status);
+      if Dummy_Hdrs.Semantic_Error and then Status = Invalid_Header then
+         Status := Invalid_Header;
+      end if;
+   end Check_QPACK_Decompression;
 
    procedure Handle_H3_Request
      (Req_Bytes : Byte_Array;
@@ -448,9 +463,10 @@ package body Sparquic.HTTP3 is
       HC           : Natural;
       St           : Status_Code;
       Pay_Len      : Natural;
-      Headers      : Decoded_Headers := Empty_Decoded_Headers;
+      Headers      : Request_Header_Summary;
       Got_Hdrs     : Boolean         := False;
       Got_Trailers : Boolean         := False;
+      Too_Large    : Boolean         := False;
       Total_Data   : U64             := 0;
       Parsed_End   : Natural         := 0;
       Body_Buf     : Byte_Array (1 .. 512) := [others => 0];
@@ -458,7 +474,7 @@ package body Sparquic.HTTP3 is
       QPack_Out    : Byte_Array (1 .. 128);
       QPack_Len    : Natural;
       Is_Head      : Boolean               := False;
-      HTTP_Code    : constant U16          := 200;
+      HTTP_Code    : U16                   := 200;
       F1_Len       : Natural;
       F2_Len       : Natural;
       Echo_Pref    : constant String       := "ECHO: ";
@@ -500,26 +516,35 @@ package body Sparquic.HTTP3 is
             if Pay_Len = 0 then
                return;
             end if;
-            Decode_Field_Section
+            Decode_Request_Field_Section
               (Req_Bytes (Pos + HC .. Pos + HC + Pay_Len - 1), Headers, St);
-            if St /= Ok or else not Is_Valid_H3_Request_Headers (Headers) then
+            if St = Invalid_Header then
                return;
-            end if;
-            Got_Hdrs := True;
-            if Headers.Has_Priority then
-               Parse_Priority_Header (Headers.Priority, Headers.Priority_Len, Prio_Out);
+            elsif St = Buffer_Too_Small or else Pay_Len > H3_Max_Field_Section_Size then
+               Too_Large := True;
+               Got_Hdrs  := True;
+            elsif St /= Ok or else not Is_Valid_H3_Summary_Headers (Headers) then
+               return;
+            else
+               Got_Hdrs := True;
+               if Headers.Has_Priority then
+                  Parse_Priority_Header (Headers.Priority, Headers.Priority_Len, Prio_Out);
+               end if;
             end if;
          elsif Hdr.Frame_Type = H3_Frame_Headers then
             if Got_Trailers then
                return;
             end if;
             if Pay_Len > 0 then
+               if Pay_Len > H3_Max_Field_Section_Size then
+                  return;
+               end if;
                declare
-                  Tr_H : Decoded_Headers;
+                  Tr_H : Request_Header_Summary;
                begin
-                  Decode_Field_Section
+                  Decode_Request_Field_Section
                     (Req_Bytes (Pos + HC .. Pos + HC + Pay_Len - 1), Tr_H, St);
-                  if St /= Ok or else not Is_Valid_H3_Trailer_Headers (Tr_H) then
+                  if St /= Ok or else not Is_Valid_H3_Summary_Trailers (Tr_H) then
                      return;
                   end if;
                end;
@@ -532,10 +557,13 @@ package body Sparquic.HTTP3 is
                return;
             end if;
             Total_Data := Total_Data + U64 (Pay_Len);
-            if Headers.Has_Content_Length and then Total_Data > Headers.Content_Length then
+            if not Too_Large
+              and then Headers.Has_Content_Length
+              and then Total_Data > Headers.Content_Length
+            then
                return;
             end if;
-            if Pay_Len > 0 then
+            if Pay_Len > 0 and then not Too_Large then
                declare
                   Take : constant Natural := Natural'Min (Pay_Len, Body_Buf'Length - Body_Len);
                begin
@@ -555,41 +583,49 @@ package body Sparquic.HTTP3 is
 
       if not Got_Hdrs
         or else Parsed_End /= Req_Bytes'Length
-        or else (Headers.Has_Content_Length and then Total_Data /= Headers.Content_Length)
+        or else (not Too_Large
+                 and then Headers.Has_Content_Length
+                 and then Total_Data /= Headers.Content_Length)
       then
          return;
       end if;
 
-      if Headers.Has_Method
-        and then Headers.Method_Len = 4
-        and then Headers.Method (1) = Character'Pos ('H')
-        and then Headers.Method (2) = Character'Pos ('E')
-        and then Headers.Method (3) = Character'Pos ('A')
-        and then Headers.Method (4) = Character'Pos ('D')
-      then
-         Is_Head := True;
-      end if;
+      if Too_Large then
+         HTTP_Code := 431;
+         Is_Head   := True;
+         Body_Len  := 0;
+      else
+         if Headers.Has_Method
+           and then Headers.Method_Len = 4
+           and then Headers.Method (1) = Character'Pos ('H')
+           and then Headers.Method (2) = Character'Pos ('E')
+           and then Headers.Method (3) = Character'Pos ('A')
+           and then Headers.Method (4) = Character'Pos ('D')
+         then
+            Is_Head := True;
+         end if;
 
-      --  Build response body: echo POST body if provided, else "ECHO: <path>"
-      if Body_Len = 0 then
-         for I in 1 .. Echo_Pref'Length loop
-            Body_Buf (I) := Byte (Character'Pos (Echo_Pref (I)));
-         end loop;
-         Body_Len := Echo_Pref'Length;
-         if Headers.Has_Path and then Headers.Path_Len > 0 then
-            declare
-               Take : constant Natural :=
-                 Natural'Min (Headers.Path_Len, Body_Buf'Length - Body_Len);
-            begin
-               for I in 1 .. Take loop
-                  pragma Loop_Invariant (Body_Len + Take <= Body_Buf'Length);
-                  Body_Buf (Body_Len + I) := Headers.Path (I);
-               end loop;
-               Body_Len := Body_Len + Take;
-            end;
-         else
-            Body_Buf (Body_Len + 1) := Character'Pos ('/');
-            Body_Len := Body_Len + 1;
+         --  Build response body: echo POST body if provided, else "ECHO: <path>"
+         if Body_Len = 0 then
+            for I in 1 .. Echo_Pref'Length loop
+               Body_Buf (I) := Byte (Character'Pos (Echo_Pref (I)));
+            end loop;
+            Body_Len := Echo_Pref'Length;
+            if Headers.Has_Path and then Headers.Path_Len > 0 then
+               declare
+                  Take : constant Natural :=
+                    Natural'Min (Headers.Path_Len, Body_Buf'Length - Body_Len);
+               begin
+                  for I in 1 .. Take loop
+                     pragma Loop_Invariant (Body_Len + Take <= Body_Buf'Length);
+                     Body_Buf (Body_Len + I) := Headers.Path (I);
+                  end loop;
+                  Body_Len := Body_Len + Take;
+               end;
+            else
+               Body_Buf (Body_Len + 1) := Character'Pos ('/');
+               Body_Len := Body_Len + 1;
+            end if;
          end if;
       end if;
 
@@ -733,6 +769,11 @@ package body Sparquic.HTTP3 is
            (Pos >= Buf'First
             and then Pos <= Buf'Last
             and then Consumed <= Pos - Buf'First);
+         pragma Loop_Invariant
+           ((if Seen_Settings'Loop_Entry then Seen_Settings and then not Events.Got_Settings)
+            and then Events.Got_Settings = (Seen_Settings and then not Seen_Settings'Loop_Entry)
+            and then (if Consumed > 0 then Seen_Settings)
+            and then Events.Error_Code = 0);
          pragma Loop_Variant (Increases => Pos);
 
          Decode_Frame_Header (Buf, Pos, Buf'Last, Hdr, HC, St);
@@ -843,92 +884,6 @@ package body Sparquic.HTTP3 is
       pragma Unreferenced (Dummy_C);
    end Process_Control_Stream_Bytes;
 
-   function Is_Valid_H3_Summary_Headers (H : Request_Header_Summary) return Boolean is
-      Is_Connect : constant Boolean :=
-        (H.Has_Method
-         and then H.Method_Len = 7
-         and then H.Method (1) = Character'Pos ('C')
-         and then H.Method (2) = Character'Pos ('O')
-         and then H.Method (3) = Character'Pos ('N')
-         and then H.Method (4) = Character'Pos ('N')
-         and then H.Method (5) = Character'Pos ('E')
-         and then H.Method (6) = Character'Pos ('C')
-         and then H.Method (7) = Character'Pos ('T'));
-   begin
-      if H.Semantic_Error
-        or else H.Has_Status
-        or else not H.Has_Method
-        or else H.Method_Len = 0
-      then
-         return False;
-      end if;
-
-      if H.Has_Authority
-        and then (H.Authority_Len = 0
-                  or else not Is_Valid_Authority_Value (H.Authority, H.Authority_Len))
-      then
-         return False;
-      end if;
-
-      if H.Has_Host
-        and then (H.Host_Len = 0
-                  or else not Is_Valid_Authority_Value (H.Host, H.Host_Len))
-      then
-         return False;
-      end if;
-
-      if H.Has_Authority
-        and then H.Has_Host
-        and then not Authority_Equals_Host (H.Authority, H.Authority_Len, H.Host, H.Host_Len)
-      then
-         return False;
-      end if;
-
-      if H.Has_Protocol and then not Is_Connect then
-         return False;
-      end if;
-
-      if Is_Connect and then not H.Has_Protocol then
-         return H.Has_Authority
-           and then H.Authority_Len > 0
-           and then not H.Has_Scheme
-           and then not H.Has_Path;
-      else
-         if not H.Has_Scheme
-           or else H.Scheme_Len = 0
-           or else not H.Has_Path
-           or else H.Path_Len = 0
-         then
-            return False;
-         end if;
-         if H.Has_Protocol and then (not H.Has_Authority or else H.Authority_Len = 0) then
-            return False;
-         end if;
-         if not ((H.Has_Authority and then H.Authority_Len > 0)
-                 or else (H.Has_Host and then H.Host_Len > 0))
-         then
-            return False;
-         end if;
-         if H.Path (1) /= Character'Pos ('/')
-           and then not (H.Path_Len = 1 and then H.Path (1) = Character'Pos ('*'))
-         then
-            return False;
-         end if;
-         return True;
-      end if;
-   end Is_Valid_H3_Summary_Headers;
-
-   function Is_Valid_H3_Summary_Trailers (H : Request_Header_Summary) return Boolean is
-     (not H.Semantic_Error
-      and then not H.Has_Method
-      and then not H.Has_Scheme
-      and then not H.Has_Path
-      and then not H.Has_Authority
-      and then not H.Has_Host
-      and then not H.Has_Protocol
-      and then not H.Has_Status
-      and then not H.Has_Content_Length);
-
    procedure Inspect_H3_Request_Fast
      (Req_Bytes : Byte_Array;
       Info      : out H3_Fast_Request_Info;
@@ -945,6 +900,7 @@ package body Sparquic.HTTP3 is
       Info :=
         (Valid              => False,
          Bad_Headers        => False,
+         Header_Too_Large   => False,
          Proto_Error        => 0,
          Is_Head            => False,
          Is_Post_Put        => False,
@@ -972,6 +928,10 @@ package body Sparquic.HTTP3 is
             and then Info.Init_Body_Len <= Max_Datagram_Size
             and then Info.Consumed_Bytes <= Pos - Req_Bytes'First
             and then Info.Consumed_Bytes <= Req_Bytes'Length);
+         pragma Loop_Invariant
+           (Info.Proto_Error = 0
+            and then not Info.Header_Too_Large
+            and then Info.Valid = Got_Hdrs);
          pragma Loop_Variant (Increases => Pos);
 
          Decode_Frame_Header (Req_Bytes, Pos, Req_Bytes'Last, Hdr, HC, St);
@@ -996,6 +956,20 @@ package body Sparquic.HTTP3 is
                Info.Proto_Error := H3_Frame_Unexpected;
                return;
             elsif Hdr.Frame_Type = H3_Frame_Headers then
+               if Hdr.Payload_Len > U64 (H3_Max_Field_Section_Size) then
+                  if Hdr.Payload_Len <= U64 (Avail) then
+                     Check_QPACK_Decompression
+                       (Req_Bytes (Pos + HC .. Pos + HC + Natural (Hdr.Payload_Len) - 1), St);
+                     if St = Invalid_Header then
+                        Info.Proto_Error := H3_QPACK_Decompression_Failed;
+                        return;
+                     end if;
+                  end if;
+                  Info.Valid            := True;
+                  Info.Header_Too_Large := True;
+                  Info.Consumed_Bytes   := Req_Bytes'Length;
+                  return;
+               end if;
                if Hdr.Payload_Len > U64 (Avail) then
                   return;
                end if;
@@ -1008,8 +982,16 @@ package body Sparquic.HTTP3 is
                   end if;
                   Decode_Request_Field_Section
                     (Req_Bytes (Pos + HC .. Pos + HC + Pay_Len - 1), Headers, St);
-                  if St /= Ok then
+                  if St = Invalid_Header then
                      Info.Proto_Error := H3_QPACK_Decompression_Failed;
+                     return;
+                  elsif St = Buffer_Too_Small then
+                     Info.Valid            := True;
+                     Info.Header_Too_Large := True;
+                     Info.Consumed_Bytes   := Req_Bytes'Length;
+                     return;
+                  elsif St /= Ok then
+                     Info.Proto_Error := H3_Message_Error;
                      return;
                   end if;
                   if not Is_Valid_H3_Summary_Headers (Headers) then
@@ -1122,6 +1104,20 @@ package body Sparquic.HTTP3 is
                   Info.Proto_Error := H3_Frame_Unexpected;
                   return;
                end if;
+               if Hdr.Payload_Len > U64 (H3_Max_Field_Section_Size) then
+                  if Hdr.Payload_Len <= U64 (Avail) then
+                     Check_QPACK_Decompression
+                       (Req_Bytes (Pos + HC .. Pos + HC + Natural (Hdr.Payload_Len) - 1), St);
+                     if St = Invalid_Header then
+                        Info.Valid       := False;
+                        Info.Proto_Error := H3_QPACK_Decompression_Failed;
+                        return;
+                     end if;
+                  end if;
+                  Info.Valid       := False;
+                  Info.Proto_Error := H3_Message_Error;
+                  return;
+               end if;
                if Hdr.Payload_Len > U64 (Avail) then
                   return;
                end if;
@@ -1132,12 +1128,11 @@ package body Sparquic.HTTP3 is
                   if Pay_Len > 0 then
                      Decode_Request_Field_Section
                        (Req_Bytes (Pos + HC .. Pos + HC + Pay_Len - 1), Tr_Hdrs, St);
-                     if St /= Ok then
+                     if St = Invalid_Header then
                         Info.Valid       := False;
                         Info.Proto_Error := H3_QPACK_Decompression_Failed;
                         return;
-                     end if;
-                     if not Is_Valid_H3_Summary_Trailers (Tr_Hdrs) then
+                     elsif St /= Ok or else not Is_Valid_H3_Summary_Trailers (Tr_Hdrs) then
                         Info.Valid       := False;
                         Info.Proto_Error := H3_Message_Error;
                         return;
@@ -1175,6 +1170,7 @@ package body Sparquic.HTTP3 is
       Info :=
         (Valid              => False,
          Bad_Headers        => False,
+         Header_Too_Large   => False,
          Proto_Error        => 0,
          Is_Head            => False,
          Is_Post_Put        => False,
@@ -1192,6 +1188,7 @@ package body Sparquic.HTTP3 is
       Inspect_H3_Request_Fast (Req_Bytes, Fast_Info, Info.Init_Body);
       Info.Valid              := Fast_Info.Valid;
       Info.Bad_Headers        := Fast_Info.Bad_Headers;
+      Info.Header_Too_Large   := Fast_Info.Header_Too_Large;
       Info.Proto_Error        := Fast_Info.Proto_Error;
       Info.Is_Head            := Fast_Info.Is_Head;
       Info.Is_Post_Put        := Fast_Info.Is_Post_Put;
@@ -1237,17 +1234,19 @@ package body Sparquic.HTTP3 is
       --  1. Drain remaining payload bytes from an in-progress multi-chunk DATA frame
       if Rem_Data > 0 then
          declare
-            Take : constant Natural :=
-              Natural (U64'Min (U64 (Chunk_Bytes'Length), Rem_Data));
+            Max_Take : constant Natural := Natural'Min (Chunk_Bytes'Length, Max_Datagram_Size);
+            Take     : constant Natural :=
+              Natural (U64'Min (U64 (Max_Take), Rem_Data));
          begin
             for I in 1 .. Take loop
-               pragma Loop_Invariant (Take <= Chunk_Bytes'Length and then Take <= Max_Datagram_Size);
+               pragma Loop_Invariant
+                 (Take <= Chunk_Bytes'Length and then Take <= Max_Datagram_Size);
                Body_Out (I) := Chunk_Bytes (Chunk_Bytes'First + I - 1);
             end loop;
             Body_Len := Take;
             Consumed := Take;
             Rem_Data := Rem_Data - U64 (Take);
-            if Take = Chunk_Bytes'Length then
+            if Take = Chunk_Bytes'Length or else Body_Len = Max_Datagram_Size then
                return;
             end if;
             Pos := Chunk_Bytes'First + Take;
@@ -1261,6 +1260,7 @@ package body Sparquic.HTTP3 is
             and then Pos <= Chunk_Bytes'Last
             and then Body_Len <= Max_Datagram_Size
             and then Consumed = Pos - Chunk_Bytes'First
+            and then Consumed <= Chunk_Bytes'Length
             and then Declared_Add <= Max_VarInt);
          pragma Loop_Variant (Increases => Pos);
 
@@ -1300,18 +1300,30 @@ package body Sparquic.HTTP3 is
                   Body_Out (Body_Len + I) := Chunk_Bytes (Pos + HC + I - 1);
                end loop;
                Body_Len := Body_Len + Copy_N;
-               if Hdr.Payload_Len > U64 (Avail) then
-                  Rem_Data := Hdr.Payload_Len - U64 (Avail);
-                  Consumed := Chunk_Bytes'Length;
+               Consumed := (Pos - Chunk_Bytes'First) + HC + Copy_N;
+               if Hdr.Payload_Len > U64 (Copy_N) then
+                  Rem_Data := Hdr.Payload_Len - U64 (Copy_N);
                   return;
                end if;
-               Consumed := (Pos - Chunk_Bytes'First) + HC + Slice_Len;
-               exit when HC + Slice_Len > Chunk_Bytes'Last - Pos;
-               Pos := Pos + HC + Slice_Len;
+               exit when HC + Copy_N > Chunk_Bytes'Last - Pos
+                 or else Body_Len = Max_Datagram_Size;
+               Pos := Pos + HC + Copy_N;
             end;
          elsif Hdr.Frame_Type = H3_Frame_Headers then
             if Saw_Trailers then
                Proto_Error := H3_Frame_Unexpected;
+               return;
+            end if;
+            if Hdr.Payload_Len > U64 (H3_Max_Field_Section_Size) then
+               if Hdr.Payload_Len <= U64 (Avail) then
+                  Check_QPACK_Decompression
+                    (Chunk_Bytes (Pos + HC .. Pos + HC + Natural (Hdr.Payload_Len) - 1), St);
+                  if St = Invalid_Header then
+                     Proto_Error := H3_QPACK_Decompression_Failed;
+                     return;
+                  end if;
+               end if;
+               Proto_Error := H3_Message_Error;
                return;
             end if;
             if Hdr.Payload_Len > U64 (Avail) then
@@ -1319,22 +1331,22 @@ package body Sparquic.HTTP3 is
             end if;
             declare
                Pay_Len : constant Natural := Natural (Hdr.Payload_Len);
-               Tr_Hdrs : Decoded_Headers;
+               Tr_Hdrs : Request_Header_Summary;
             begin
                if Pay_Len > 0 then
-                  Decode_Field_Section
+                  Decode_Request_Field_Section
                     (Chunk_Bytes (Pos + HC .. Pos + HC + Pay_Len - 1), Tr_Hdrs, St);
-                  if St /= Ok then
+                  if St = Invalid_Header then
                      Proto_Error := H3_QPACK_Decompression_Failed;
                      return;
-                  end if;
-                  if not Is_Valid_H3_Trailer_Headers (Tr_Hdrs) then
+                  elsif St /= Ok or else not Is_Valid_H3_Summary_Trailers (Tr_Hdrs) then
                      Proto_Error := H3_Message_Error;
                      return;
                   end if;
                end if;
                Saw_Trailers := True;
                Consumed     := (Pos - Chunk_Bytes'First) + HC + Pay_Len;
+               pragma Assert (Consumed <= Chunk_Bytes'Length);
                exit when HC + Pay_Len > Chunk_Bytes'Last - Pos;
                Pos := Pos + HC + Pay_Len;
             end;
@@ -1346,6 +1358,7 @@ package body Sparquic.HTTP3 is
                Pay_Len : constant Natural := Natural (Hdr.Payload_Len);
             begin
                Consumed := (Pos - Chunk_Bytes'First) + HC + Pay_Len;
+               pragma Assert (Consumed <= Chunk_Bytes'Length);
                exit when HC + Pay_Len > Chunk_Bytes'Last - Pos;
                Pos := Pos + HC + Pay_Len;
             end;
@@ -1379,14 +1392,15 @@ package body Sparquic.HTTP3 is
       Clean_Len  : out Natural;
       Safe       : out Boolean)
    is
-      Eff_Len  : Natural := 0;
-      DefaultP : constant String := "index.html";
+      Eff_Len : Natural := 0;
+      Slash   : constant Byte := Character'Pos ('/');
+      Dot     : constant Byte := Character'Pos ('.');
    begin
       Clean_Path := [others => 0];
       Clean_Len  := 0;
       Safe       := False;
 
-      if Raw_Len = 0 or else Raw_Path (1) /= Character'Pos ('/') then
+      if Raw_Len = 0 or else Raw_Path (1) /= Slash then
          return;
       end if;
 
@@ -1398,12 +1412,18 @@ package body Sparquic.HTTP3 is
          Eff_Len := I;
       end loop;
 
+      if Eff_Len = 0 then
+         return;
+      end if;
+
       --  Map "/" -> "index.html"
       if Eff_Len = 1 then
-         for I in 1 .. DefaultP'Length loop
-            Clean_Path (I) := Byte (Character'Pos (DefaultP (I)));
-         end loop;
-         Clean_Len := DefaultP'Length;
+         Clean_Path (1 .. 10) :=
+           [Character'Pos ('i'), Character'Pos ('n'), Character'Pos ('d'),
+            Character'Pos ('e'), Character'Pos ('x'), Character'Pos ('.'),
+            Character'Pos ('h'), Character'Pos ('t'), Character'Pos ('m'),
+            Character'Pos ('l')];
+         Clean_Len := 10;
          Safe      := True;
          return;
       end if;
@@ -1414,9 +1434,19 @@ package body Sparquic.HTTP3 is
       end if;
 
       for I in 2 .. Eff_Len loop
-         pragma Loop_Invariant (Eff_Len - 1 <= 128);
+         pragma Loop_Invariant (Eff_Len - 1 <= 128 and then Eff_Len <= Raw_Len);
+         pragma Loop_Invariant
+           ((for all J in 1 .. I - 2 => Clean_Path (J) = Raw_Path (J + 1))
+            and then (for all J in 1 .. I - 2 => Is_Safe_Path_Byte (Clean_Path (J)))
+            and then (if I > 2 then
+                        Clean_Path (1) /= Slash and then Clean_Path (1) /= Dot)
+            and then (for all J in 1 .. I - 3 =>
+                        (if Clean_Path (J) = Slash then
+                           Clean_Path (J + 1) /= Slash and then Clean_Path (J + 1) /= Dot))
+            and then (for all J in 1 .. I - 2 =>
+                        (if Clean_Path (J) = Slash then J /= Eff_Len - 1)));
          declare
-            C   : constant Byte    := Raw_Path (I);
+            C    : constant Byte     := Raw_Path (I);
             OutI : constant Positive := I - 1;
          begin
             if C < 32 or else C >= 127 or else C = Character'Pos ('\') then
@@ -1424,12 +1454,14 @@ package body Sparquic.HTTP3 is
                Clean_Len  := 0;
                return;
             end if;
-            if C = Character'Pos ('/') and then (OutI = 1 or else OutI = Eff_Len - 1 or else Raw_Path (I - 1) = Character'Pos ('/')) then
+            if C = Slash
+              and then (OutI = 1 or else OutI = Eff_Len - 1 or else Raw_Path (I - 1) = Slash)
+            then
                Clean_Path := [others => 0];
                Clean_Len  := 0;
                return;
             end if;
-            if C = Character'Pos ('.') and then (OutI = 1 or else Raw_Path (I - 1) = Character'Pos ('/')) then
+            if C = Dot and then (OutI = 1 or else Raw_Path (I - 1) = Slash) then
                Clean_Path := [others => 0];
                Clean_Len  := 0;
                return;

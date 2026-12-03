@@ -133,8 +133,9 @@ python3 tests/bench/run_quiche_vs_spark_bench.py --ci
 
 ```bash
 pacman -S --needed make mingw-w64-ucrt-x86_64-gcc-ada mingw-w64-ucrt-x86_64-gprbuild mingw-w64-ucrt-x86_64-openssl
-make test TARGET_OS=windows OPENSSL_INC=/ucrt64/include OPENSSL_LIB=/ucrt64/lib
-make release TARGET_OS=windows OPENSSL_INC=/ucrt64/include OPENSSL_LIB=/ucrt64/lib
+gprbuild -p -P sparquic.gpr -XTARGET_OS=windows
+make test TARGET_OS=windows
+make release TARGET_OS=windows
 ```
 
 ### Server & Client CLI Quickstart

@@ -111,20 +111,31 @@ package body Sparquic.Protected_Packet is
             end;
          end if;
          for I in 1 .. Tag_Size loop
-            pragma Loop_Invariant (True);
+            pragma Loop_Invariant (Out_Packet.Data (1 .. 5) = Out_Packet.Data'Loop_Entry (1 .. 5));
             Out_Packet.Data (CT_End + I) := Tag (I);
          end loop;
       end;
 
       Out_Packet.Length := Total_Len;
-      Apply_Header_Protection_Keys
-        (Keys           => Keys,
-         Is_Long_Header => True,
-         PN_Offset      => PN_Offset,
-         PN_Len         => PN_Len,
-         Buf            => Out_Packet.Data,
-         Packet_Len     => Total_Len,
-         Status         => St);
+      declare
+         Hdr_1 : constant Byte := Out_Packet.Data (1) with Ghost;
+      begin
+         Apply_Header_Protection_Keys
+           (Keys           => Keys,
+            Is_Long_Header => True,
+            PN_Offset      => PN_Offset,
+            PN_Len         => PN_Len,
+            Buf            => Out_Packet.Data,
+            Packet_Len     => Total_Len,
+            Status         => St);
+         if St = Ok then
+            pragma Assert ((Out_Packet.Data (1) and 16#C0#) = (Hdr_1 and 16#C0#));
+            pragma Assert ((Out_Packet.Data (1) and 16#30#) = (Hdr_1 and 16#30#));
+            pragma Assert
+              (Bits_To_Packet_Type_Ver (Out_Packet.Data (1), Version) =
+                 Bits_To_Packet_Type_Ver (Hdr_1, Version));
+         end if;
+      end;
 
       if St /= Ok then
          Out_Packet := Empty_Datagram;
@@ -368,22 +379,35 @@ package body Sparquic.Protected_Packet is
             Tag        => Tag);
 
          for I in 1 .. Min_Plain_Len loop
+            pragma Loop_Invariant (Out_Packet.Data (1 .. 5) = Out_Packet.Data'Loop_Entry (1 .. 5));
             Out_Packet.Data (CT_Start + I - 1) := CT_Buf (I);
          end loop;
          for I in 1 .. Tag_Size loop
+            pragma Loop_Invariant (Out_Packet.Data (1 .. 5) = Out_Packet.Data'Loop_Entry (1 .. 5));
             Out_Packet.Data (CT_End + I) := Tag (I);
          end loop;
       end;
 
       Out_Packet.Length := Total_Len;
-      Apply_Header_Protection_Keys
-        (Keys           => Keys,
-         Is_Long_Header => True,
-         PN_Offset      => PN_Offset,
-         PN_Len         => PN_Len,
-         Buf            => Out_Packet.Data,
-         Packet_Len     => Total_Len,
-         Status         => St);
+      declare
+         Hdr_1 : constant Byte := Out_Packet.Data (1) with Ghost;
+      begin
+         Apply_Header_Protection_Keys
+           (Keys           => Keys,
+            Is_Long_Header => True,
+            PN_Offset      => PN_Offset,
+            PN_Len         => PN_Len,
+            Buf            => Out_Packet.Data,
+            Packet_Len     => Total_Len,
+            Status         => St);
+         if St = Ok then
+            pragma Assert ((Out_Packet.Data (1) and 16#C0#) = (Hdr_1 and 16#C0#));
+            pragma Assert ((Out_Packet.Data (1) and 16#30#) = (Hdr_1 and 16#30#));
+            pragma Assert
+              (Bits_To_Packet_Type_Ver (Out_Packet.Data (1), Version) =
+                 Bits_To_Packet_Type_Ver (Hdr_1, Version));
+         end if;
+      end;
 
       if St /= Ok then
          Out_Packet := Empty_Datagram;
@@ -624,19 +648,28 @@ package body Sparquic.Protected_Packet is
             end;
          end if;
          for I in 1 .. Tag_Size loop
-            pragma Loop_Invariant (True);
+            pragma Loop_Invariant
+              (Out_Packet.Data (1 .. 1 + DCID.Length) =
+                 Out_Packet.Data'Loop_Entry (1 .. 1 + DCID.Length));
             Out_Packet.Data (CT_End + I) := Tag (I);
          end loop;
       end;
 
-      Apply_Header_Protection_Keys
-        (Keys           => Keys,
-         Is_Long_Header => False,
-         PN_Offset      => PN_Offset,
-         PN_Len         => PN_Len,
-         Buf            => Out_Packet.Data,
-         Packet_Len     => Total_Len,
-         Status         => St);
+      declare
+         Hdr_1 : constant Byte := Out_Packet.Data (1) with Ghost;
+      begin
+         Apply_Header_Protection_Keys
+           (Keys           => Keys,
+            Is_Long_Header => False,
+            PN_Offset      => PN_Offset,
+            PN_Len         => PN_Len,
+            Buf            => Out_Packet.Data,
+            Packet_Len     => Total_Len,
+            Status         => St);
+         if St = Ok then
+            pragma Assert ((Out_Packet.Data (1) and 16#E0#) = (Hdr_1 and 16#E0#));
+         end if;
+      end;
 
       if St /= Ok then
          Status := St;
@@ -736,7 +769,10 @@ package body Sparquic.Protected_Packet is
 
       Unmasked_PNL := PN_Length (1 + Natural (Hdr_Work (1) and 16#03#));
       for I in 1 .. Unmasked_PNL loop
-         pragma Loop_Invariant (PN_Offset <= 22);
+         pragma Loop_Invariant
+           (PN_Offset <= 22
+            and then (Hdr_Work (1) and 16#18#) = 0
+            and then Unmasked_PNL = 1 + Natural (Hdr_Work (1) and 16#03#));
          Hdr_Work (PN_Offset + I - 1) :=
            Hdr_Work (PN_Offset + I - 1) xor Mask (1 + I);
       end loop;

@@ -34,6 +34,9 @@ package body Sparquic.Client is
          pragma Loop_Invariant
            (for all J in 0 .. I - 1 =>
               Result.Data (1 + J) = Byte (Character'Pos (Text (Text'First + J))));
+         pragma Loop_Invariant
+           (for all J in Result.Length + 1 .. Max_Datagram_Size =>
+              Result.Data (J) = 0);
          Result.Data (1 + I) := Byte (Character'Pos (Text (Text'First + I)));
       end loop;
 

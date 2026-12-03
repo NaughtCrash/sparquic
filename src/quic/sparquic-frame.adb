@@ -528,7 +528,10 @@ package body Sparquic.Frame is
 
       Buf (Offset) := 16#1A#;
       for I in 0 .. 7 loop
-         pragma Loop_Invariant (Buf (Offset) = 16#1A#);
+         pragma Loop_Invariant
+           (Buf (Offset) = 16#1A#
+            and then (for all J in 0 .. I - 1 =>
+                        Buf (Offset + 1 + J) = Challenge (Challenge'First + J)));
          Buf (Offset + 1 + I) := Challenge (Challenge'First + I);
       end loop;
       Written := 9;
@@ -601,7 +604,10 @@ package body Sparquic.Frame is
 
       Buf (Offset) := 16#1B#;
       for I in 0 .. 7 loop
-         pragma Loop_Invariant (Buf (Offset) = 16#1B#);
+         pragma Loop_Invariant
+           (Buf (Offset) = 16#1B#
+            and then (for all J in 0 .. I - 1 =>
+                        Buf (Offset + 1 + J) = Challenge (Challenge'First + J)));
          Buf (Offset + 1 + I) := Challenge (Challenge'First + I);
       end loop;
       Written := 9;
@@ -931,8 +937,8 @@ package body Sparquic.Frame is
       for I in 0 .. Payload'Length - 1 loop
          pragma Loop_Invariant (Pos + Payload'Length - 1 <= Buf'Last);
          pragma Loop_Invariant
-           (Buf (Offset) = Frame_Datagram_No_Len
-            or else Buf (Offset) = Frame_Datagram_With_Len);
+           (Buf (Offset) =
+              (if With_Length then Frame_Datagram_With_Len else Frame_Datagram_No_Len));
          Buf (Pos + I) := Payload (Payload'First + I);
       end loop;
       Written := Need;
@@ -1052,7 +1058,11 @@ package body Sparquic.Frame is
                pragma Loop_Invariant
                  (Pos >= Offset + 1
                   and then Pos <= Limit + 1
-                  and then Info.Extra_Range_Count <= Max_Extra_Ack_Ranges);
+                  and then Info.Ack_Range_Count <= 64
+                  and then Info.First_Ack_Range <= Info.Largest_Ack
+                  and then Info.Extra_Range_Count <= Max_Extra_Ack_Ranges
+                  and then (for all K in 1 .. Info.Extra_Range_Count =>
+                              Info.Extra_Ranges (K).Lo <= Info.Extra_Ranges (K).Hi));
                if Pos > Limit then
                   Info   := Empty_Frame;
                   Status := Buffer_Too_Small;

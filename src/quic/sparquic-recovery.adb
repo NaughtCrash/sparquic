@@ -11,10 +11,12 @@ package body Sparquic.Recovery is
       if X = 0 then
          return 0;
       end if;
-      for Iter in 1 .. 23 loop
+      while Lo < Hi loop
          pragma Loop_Invariant (Lo <= Hi and then Hi <= Max_Icbrt_Result);
          pragma Loop_Invariant (Lo * Lo * Lo <= X);
-         exit when Lo = Hi;
+         pragma Loop_Invariant
+           (Hi = Max_Icbrt_Result or else (Hi + 1) * (Hi + 1) * (Hi + 1) > X);
+         pragma Loop_Variant (Decreases => Hi - Lo);
          declare
             Diff : constant U64 := Hi - Lo;
             Step : constant U64 := (Diff + 1) / 2;
@@ -28,9 +30,16 @@ package body Sparquic.Recovery is
          if Cub <= X then
             Lo := Mid;
          else
+            pragma Assert (Cub > X);
             Hi := Mid - 1;
+            pragma Assert (Hi + 1 = Mid);
+            pragma Assert ((Hi + 1) * (Hi + 1) * (Hi + 1) = Mid * Mid * Mid);
+            pragma Assert ((Hi + 1) * (Hi + 1) * (Hi + 1) > X);
          end if;
       end loop;
+      pragma Assert (Lo = Hi);
+      pragma Assert
+        (Lo = Max_Icbrt_Result or else (Lo + 1) * (Lo + 1) * (Lo + 1) > X);
       return Lo;
    end Icbrt;
 
@@ -303,6 +312,14 @@ package body Sparquic.Recovery is
        and then Ctx.Largest_Acked = Ctx'Old.Largest_Acked
        and then Ctx.In_Flight_Count = Ctx'Old.In_Flight_Count
        and then Ctx.Bytes_In_Flight = Ctx'Old.Bytes_In_Flight
+       and then Ctx.Algo = Ctx'Old.Algo
+       and then Ctx.Packets = Ctx'Old.Packets
+       and then Ctx.Last_Sent_PN = Ctx'Old.Last_Sent_PN
+       and then Ctx.Last_Peer_CE_Count = Ctx'Old.Last_Peer_CE_Count
+       and then (if Ctx'Old.Algo /= CC_BBR then
+                   Ctx.Congestion_Window >= Min_Window_Bytes
+                   and then Ctx.Congestion_Window <=
+                              U64'Max (Ctx'Old.Congestion_Window, Min_Window_Bytes))
    is
       New_W : U64;
    begin
@@ -399,8 +416,7 @@ package body Sparquic.Recovery is
       end if;
 
       for Step in 0 .. Max_Tracked_Packets - 1 loop
-         pragma Loop_Invariant (Ctx.Bytes_In_Flight = Ctx'Loop_Entry.Bytes_In_Flight);
-         pragma Loop_Invariant (Ctx.In_Flight_Count = Ctx'Loop_Entry.In_Flight_Count);
+         pragma Loop_Invariant (Ctx = Ctx'Loop_Entry);
          Slot := Track_Index (1 + ((Start_Slot - 1 + Step) mod Max_Tracked_Packets));
          if not Ctx.Packets (Slot).In_Flight then
             Ctx.Packets (Slot) :=
@@ -448,8 +464,7 @@ package body Sparquic.Recovery is
       end if;
 
       for Step in 0 .. Max_Tracked_Packets - 1 loop
-         pragma Loop_Invariant (Ctx.Bytes_In_Flight = Ctx'Loop_Entry.Bytes_In_Flight);
-         pragma Loop_Invariant (Ctx.In_Flight_Count = Ctx'Loop_Entry.In_Flight_Count);
+         pragma Loop_Invariant (Ctx = Ctx'Loop_Entry);
          Slot := Track_Index (1 + ((Start_Slot - 1 + Step) mod Max_Tracked_Packets));
          if not Ctx.Packets (Slot).In_Flight then
             Ctx.Packets (Slot) :=

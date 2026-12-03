@@ -10,9 +10,9 @@ package body Sparquic.Crypto is
       Is_V2  : Boolean := False)
    is
       Dummy_H   : AES128_Block;
-      Key_Label : constant String := (if Is_V2 then "quicv2 key" else "quic key");
-      IV_Label  : constant String := (if Is_V2 then "quicv2 iv" else "quic iv");
-      HP_Label  : constant String := (if Is_V2 then "quicv2 hp" else "quic hp");
+      Key_Label : constant String := (if Is_V2 then Label_QUIC_V2_Key else Label_QUIC_V1_Key);
+      IV_Label  : constant String := (if Is_V2 then Label_QUIC_V2_IV  else Label_QUIC_V1_IV);
+      HP_Label  : constant String := (if Is_V2 then Label_QUIC_V2_HP  else Label_QUIC_V1_HP);
    begin
       Keys            := Zero_Keys;
       Keys.Alg        := AEAD_AES_256_GCM;
@@ -33,24 +33,26 @@ package body Sparquic.Crypto is
       Keys   : out QUIC_Keys;
       Is_V2  : Boolean := False)
    is
-      Dummy_H   : AES128_Block;
-      Key_Label : constant String := (if Is_V2 then "quicv2 key" else "quic key");
-      IV_Label  : constant String := (if Is_V2 then "quicv2 iv" else "quic iv");
-      HP_Label  : constant String := (if Is_V2 then "quicv2 hp" else "quic hp");
+      Dummy_H : AES128_Block;
    begin
       Keys        := Zero_Keys;
       Keys.Alg    := Alg;
       Keys.Is_V2  := Is_V2;
       Keys.Secret := Secret;
-      HKDF_Expand_Label (Secret, IV_Label, Keys.IV);
+      HKDF_Expand_Label
+        (Secret, (if Is_V2 then Label_QUIC_V2_IV else Label_QUIC_V1_IV), Keys.IV);
       if Alg = AEAD_AES_128_GCM then
-         HKDF_Expand_Label (Secret, Key_Label, Keys.Key);
-         HKDF_Expand_Label (Secret, HP_Label,  Keys.HP);
+         HKDF_Expand_Label
+           (Secret, (if Is_V2 then Label_QUIC_V2_Key else Label_QUIC_V1_Key), Keys.Key);
+         HKDF_Expand_Label
+           (Secret, (if Is_V2 then Label_QUIC_V2_HP else Label_QUIC_V1_HP), Keys.HP);
          AES_Expand (Keys.Key, Keys.AES_RK, Keys.GCM_H);
          AES_Expand (Keys.HP,  Keys.HP_RK,  Dummy_H);
       else
-         HKDF_Expand_Label (Secret, Key_Label, Keys.Key_256);
-         HKDF_Expand_Label (Secret, HP_Label,  Keys.HP_256);
+         HKDF_Expand_Label
+           (Secret, (if Is_V2 then Label_QUIC_V2_Key else Label_QUIC_V1_Key), Keys.Key_256);
+         HKDF_Expand_Label
+           (Secret, (if Is_V2 then Label_QUIC_V2_HP else Label_QUIC_V1_HP), Keys.HP_256);
          Keys.Key := Keys.Key_256 (1 .. 16);
          Keys.HP  := Keys.HP_256 (1 .. 16);
       end if;
@@ -64,24 +66,31 @@ package body Sparquic.Crypto is
       Derive_Packet_Keys_Alg (Secret, AEAD_AES_128_GCM, Keys);
    end Derive_Packet_Keys;
 
+   function Initial_Secret_Of
+     (Version     : U32;
+      Client_DCID : Connection_ID) return SHA256_Digest
+   is
+      Salt : constant Byte_Array (1 .. 20) :=
+        (if Version = QUIC_Version_2 then QUIC_V2_Initial_Salt else QUIC_V1_Initial_Salt);
+   begin
+      return HKDF_Extract
+        (Salt => Salt,
+         IKM  => Client_DCID.Data (1 .. Client_DCID.Length));
+   end Initial_Secret_Of;
+
    procedure Derive_Initial_Keys_Version
      (Version     : U32;
       Client_DCID : Connection_ID;
       Client_Keys : out QUIC_Keys;
       Server_Keys : out QUIC_Keys)
    is
-      Is_V2          : constant Boolean := Version = 16#6B33_43CF#;
-      Salt           : constant Byte_Array (1 .. 20) :=
-        (if Is_V2 then QUIC_V2_Initial_Salt else QUIC_V1_Initial_Salt);
-      Initial_Secret : constant SHA256_Digest :=
-        HKDF_Extract
-          (Salt => Salt,
-           IKM  => Client_DCID.Data (1 .. Client_DCID.Length));
+      Is_V2          : constant Boolean := Version = QUIC_Version_2;
+      Initial_Secret : constant SHA256_Digest := Initial_Secret_Of (Version, Client_DCID);
       Client_Secret  : SHA256_Digest;
       Server_Secret  : SHA256_Digest;
    begin
-      HKDF_Expand_Label (Initial_Secret, "client in", Client_Secret);
-      HKDF_Expand_Label (Initial_Secret, "server in", Server_Secret);
+      HKDF_Expand_Label (Initial_Secret, Label_Client_In, Client_Secret);
+      HKDF_Expand_Label (Initial_Secret, Label_Server_In, Server_Secret);
 
       Derive_Packet_Keys_Alg (Client_Secret, AEAD_AES_128_GCM, Client_Keys, Is_V2 => Is_V2);
       Derive_Packet_Keys_Alg (Server_Secret, AEAD_AES_128_GCM, Server_Keys, Is_V2 => Is_V2);
@@ -93,7 +102,7 @@ package body Sparquic.Crypto is
       Server_Keys : out QUIC_Keys)
    is
    begin
-      Derive_Initial_Keys_Version (16#0000_0001#, Client_DCID, Client_Keys, Server_Keys);
+      Derive_Initial_Keys_Version (QUIC_Version_1, Client_DCID, Client_Keys, Server_Keys);
    end Derive_Initial_Keys;
 
    function Compute_Nonce
@@ -103,12 +112,61 @@ package body Sparquic.Crypto is
       Result : GCM_Nonce := IV;
    begin
       for I in 0 .. 7 loop
-         pragma Loop_Invariant (True);
-         Result (12 - I) := Result (12 - I)
-           xor Byte (U64 (Interfaces.Shift_Right (Interfaces.Unsigned_64 (PN), 8 * I)) and 16#FF#);
+         pragma Loop_Invariant
+           ((for all J in 1 .. 4 => Result (J) = IV (J))
+            and then (for all J in 0 .. I - 1 =>
+                        Result (12 - J) = (IV (12 - J) xor Spec_PN_Byte (PN, J)))
+            and then (for all J in I .. 7 => Result (12 - J) = IV (12 - J)));
+         declare
+            Raw_B : constant Byte :=
+              Byte (U64 (Interfaces.Shift_Right (Interfaces.Unsigned_64 (PN), 8 * I)) and 16#FF#);
+         begin
+            pragma Assert (Raw_B = Spec_PN_Byte (PN, I));
+            Result (12 - I) := Result (12 - I) xor Raw_B;
+         end;
       end loop;
       return Result;
    end Compute_Nonce;
+
+   procedure Lemma_Nonce_Injective
+     (IV       : GCM_Nonce;
+      PN1, PN2 : Packet_Number_Value)
+   is
+      N1 : constant GCM_Nonce := Compute_Nonce (IV, PN1);
+      N2 : constant GCM_Nonce := Compute_Nonce (IV, PN2);
+   begin
+      if N1 = N2 then
+         pragma Assert (N1 (12) = N2 (12) and then Spec_PN_Byte (PN1, 0) = Spec_PN_Byte (PN2, 0));
+         pragma Assert (N1 (11) = N2 (11) and then Spec_PN_Byte (PN1, 1) = Spec_PN_Byte (PN2, 1));
+         pragma Assert (N1 (10) = N2 (10) and then Spec_PN_Byte (PN1, 2) = Spec_PN_Byte (PN2, 2));
+         pragma Assert (N1 (9)  = N2 (9)  and then Spec_PN_Byte (PN1, 3) = Spec_PN_Byte (PN2, 3));
+         pragma Assert (N1 (8)  = N2 (8)  and then Spec_PN_Byte (PN1, 4) = Spec_PN_Byte (PN2, 4));
+         pragma Assert (N1 (7)  = N2 (7)  and then Spec_PN_Byte (PN1, 5) = Spec_PN_Byte (PN2, 5));
+         pragma Assert (N1 (6)  = N2 (6)  and then Spec_PN_Byte (PN1, 6) = Spec_PN_Byte (PN2, 6));
+         pragma Assert (N1 (5)  = N2 (5)  and then Spec_PN_Byte (PN1, 7) = Spec_PN_Byte (PN2, 7));
+         pragma Assert
+           (PN1 =
+              U64 (Spec_PN_Byte (PN1, 0))
+              + U64 (Spec_PN_Byte (PN1, 1)) * 2**8
+              + U64 (Spec_PN_Byte (PN1, 2)) * 2**16
+              + U64 (Spec_PN_Byte (PN1, 3)) * 2**24
+              + U64 (Spec_PN_Byte (PN1, 4)) * 2**32
+              + U64 (Spec_PN_Byte (PN1, 5)) * 2**40
+              + U64 (Spec_PN_Byte (PN1, 6)) * 2**48
+              + U64 (Spec_PN_Byte (PN1, 7)) * 2**56);
+         pragma Assert
+           (PN2 =
+              U64 (Spec_PN_Byte (PN2, 0))
+              + U64 (Spec_PN_Byte (PN2, 1)) * 2**8
+              + U64 (Spec_PN_Byte (PN2, 2)) * 2**16
+              + U64 (Spec_PN_Byte (PN2, 3)) * 2**24
+              + U64 (Spec_PN_Byte (PN2, 4)) * 2**32
+              + U64 (Spec_PN_Byte (PN2, 5)) * 2**40
+              + U64 (Spec_PN_Byte (PN2, 6)) * 2**48
+              + U64 (Spec_PN_Byte (PN2, 7)) * 2**56);
+         pragma Assert (False);
+      end if;
+   end Lemma_Nonce_Injective;
 
    function Compute_HP_Mask
      (HP_Key : AES128_Key;
@@ -187,7 +245,6 @@ package body Sparquic.Crypto is
       Packet_Len     : Datagram_Length;
       Status         : out Status_Code)
    is
-      Sample     : AES128_Block;
       Mask       : HP_Mask;
       First_Mask : constant Byte := (if Is_Long_Header then 16#0F# else 16#1F#);
       Buf_Old    : constant Byte_Array := Buf with Ghost;
@@ -197,19 +254,20 @@ package body Sparquic.Crypto is
          return;
       end if;
 
-      for I in 1 .. 16 loop
-         Sample (I) := Buf (PN_Offset + 3 + I);
-      end loop;
-
-      Mask    := Compute_HP_Mask (HP_Key, Sample);
+      Mask    := Compute_HP_Mask (HP_Key, Buf (PN_Offset + 4 .. PN_Offset + 19));
       Buf (1) := Buf (1) xor (Mask (1) and First_Mask);
 
       for I in 0 .. PN_Len - 1 loop
          Buf (PN_Offset + I) := Buf (PN_Offset + I) xor Mask (2 + I);
          pragma Loop_Invariant
-           (for all J in Buf'Range =>
-              (if J /= 1 and then (J < PN_Offset or else J >= PN_Offset + PN_Len) then
-                 Buf (J) = Buf_Old (J)));
+           (Buf (1) = (Buf_Old (1) xor (Mask (1) and First_Mask))
+            and then (for all J in 0 .. I =>
+                        Buf (PN_Offset + J) = (Buf_Old (PN_Offset + J) xor Mask (2 + J)))
+            and then (for all J in PN_Offset + I + 1 .. Buf'Last =>
+                        Buf (J) = Buf_Old (J))
+            and then (for all J in Buf'Range =>
+                        (if J /= 1 and then (J < PN_Offset or else J >= PN_Offset + PN_Len) then
+                           Buf (J) = Buf_Old (J))));
       end loop;
 
       Status := Ok;
@@ -224,7 +282,6 @@ package body Sparquic.Crypto is
       Packet_Len     : Datagram_Length;
       Status         : out Status_Code)
    is
-      Sample     : AES128_Block;
       Mask       : HP_Mask;
       First_Mask : constant Byte := (if Is_Long_Header then 16#0F# else 16#1F#);
       Buf_Old    : constant Byte_Array := Buf with Ghost;
@@ -234,19 +291,20 @@ package body Sparquic.Crypto is
          return;
       end if;
 
-      for I in 1 .. 16 loop
-         Sample (I) := Buf (PN_Offset + 3 + I);
-      end loop;
-
-      Mask    := Compute_HP_Mask_Keys (Keys, Sample);
+      Mask    := Compute_HP_Mask_Keys (Keys, Buf (PN_Offset + 4 .. PN_Offset + 19));
       Buf (1) := Buf (1) xor (Mask (1) and First_Mask);
 
       for I in 0 .. PN_Len - 1 loop
          Buf (PN_Offset + I) := Buf (PN_Offset + I) xor Mask (2 + I);
          pragma Loop_Invariant
-           (for all J in Buf'Range =>
-              (if J /= 1 and then (J < PN_Offset or else J >= PN_Offset + PN_Len) then
-                 Buf (J) = Buf_Old (J)));
+           (Buf (1) = (Buf_Old (1) xor (Mask (1) and First_Mask))
+            and then (for all J in 0 .. I =>
+                        Buf (PN_Offset + J) = (Buf_Old (PN_Offset + J) xor Mask (2 + J)))
+            and then (for all J in PN_Offset + I + 1 .. Buf'Last =>
+                        Buf (J) = Buf_Old (J))
+            and then (for all J in Buf'Range =>
+                        (if J /= 1 and then (J < PN_Offset or else J >= PN_Offset + PN_Len) then
+                           Buf (J) = Buf_Old (J))));
       end loop;
 
       Status := Ok;
@@ -261,7 +319,6 @@ package body Sparquic.Crypto is
       PN_Len         : out PN_Length;
       Status         : out Status_Code)
    is
-      Sample     : AES128_Block;
       Mask       : HP_Mask;
       First_Mask : constant Byte := (if Is_Long_Header then 16#0F# else 16#1F#);
       Unmasked   : Byte;
@@ -274,11 +331,7 @@ package body Sparquic.Crypto is
          return;
       end if;
 
-      for I in 1 .. 16 loop
-         Sample (I) := Buf (PN_Offset + 3 + I);
-      end loop;
-
-      Mask     := Compute_HP_Mask (HP_Key, Sample);
+      Mask     := Compute_HP_Mask (HP_Key, Buf (PN_Offset + 4 .. PN_Offset + 19));
       Unmasked := Buf (1) xor (Mask (1) and First_Mask);
       Buf (1)  := Unmasked;
 
@@ -288,6 +341,10 @@ package body Sparquic.Crypto is
          Buf (PN_Offset + I) := Buf (PN_Offset + I) xor Mask (2 + I);
          pragma Loop_Invariant
            (Buf (1) = Unmasked
+            and then (for all J in 0 .. I =>
+                        Buf (PN_Offset + J) = (Buf_Old (PN_Offset + J) xor Mask (2 + J)))
+            and then (for all J in PN_Offset + I + 1 .. Buf'Last =>
+                        Buf (J) = Buf_Old (J))
             and then (for all J in Buf'Range =>
                         (if J /= 1 and then (J < PN_Offset or else J >= PN_Offset + PN_Len) then
                            Buf (J) = Buf_Old (J))));
@@ -305,7 +362,6 @@ package body Sparquic.Crypto is
       PN_Len         : out PN_Length;
       Status         : out Status_Code)
    is
-      Sample     : AES128_Block;
       Mask       : HP_Mask;
       First_Mask : constant Byte := (if Is_Long_Header then 16#0F# else 16#1F#);
       Unmasked   : Byte;
@@ -318,11 +374,7 @@ package body Sparquic.Crypto is
          return;
       end if;
 
-      for I in 1 .. 16 loop
-         Sample (I) := Buf (PN_Offset + 3 + I);
-      end loop;
-
-      Mask     := Compute_HP_Mask_Keys (Keys, Sample);
+      Mask     := Compute_HP_Mask_Keys (Keys, Buf (PN_Offset + 4 .. PN_Offset + 19));
       Unmasked := Buf (1) xor (Mask (1) and First_Mask);
       Buf (1)  := Unmasked;
 
@@ -332,6 +384,10 @@ package body Sparquic.Crypto is
          Buf (PN_Offset + I) := Buf (PN_Offset + I) xor Mask (2 + I);
          pragma Loop_Invariant
            (Buf (1) = Unmasked
+            and then (for all J in 0 .. I =>
+                        Buf (PN_Offset + J) = (Buf_Old (PN_Offset + J) xor Mask (2 + J)))
+            and then (for all J in PN_Offset + I + 1 .. Buf'Last =>
+                        Buf (J) = Buf_Old (J))
             and then (for all J in Buf'Range =>
                         (if J /= 1 and then (J < PN_Offset or else J >= PN_Offset + PN_Len) then
                            Buf (J) = Buf_Old (J))));
@@ -339,5 +395,45 @@ package body Sparquic.Crypto is
 
       Status := Ok;
    end Remove_Header_Protection_Keys;
+
+   procedure Lemma_Header_Protection_Roundtrip
+     (HP_Key         : AES128_Key;
+      Is_Long_Header : Boolean;
+      PN_Offset      : Buffer_Index;
+      PN_Len         : PN_Length;
+      Buf            : Datagram_Buffer;
+      Packet_Len     : Datagram_Length)
+   is
+      Work   : Datagram_Buffer := Buf;
+      St1    : Status_Code;
+      St2    : Status_Code;
+      Out_PL : PN_Length;
+      S1     : constant AES128_Block := Buf (PN_Offset + 4 .. PN_Offset + 19);
+   begin
+      Apply_Header_Protection
+        (HP_Key, Is_Long_Header, PN_Offset, PN_Len, Work, Packet_Len, St1);
+      pragma Assert (St1 = Ok);
+      declare
+         Mid : constant Datagram_Buffer := Work;
+         S2  : constant AES128_Block := Mid (PN_Offset + 4 .. PN_Offset + 19);
+      begin
+         pragma Assert (for all I in 1 .. 16 => S2 (I) = S1 (I));
+         Lemma_Spec_AES_ECB_Ext
+           (Spec_AES_RK (HP_Key), Spec_AES_RK (HP_Key), 10, S1, S2);
+         Remove_Header_Protection
+           (HP_Key, Is_Long_Header, PN_Offset, Work, Packet_Len, Out_PL, St2);
+         pragma Assert (St2 = Ok);
+         pragma Assert (Work (1) = Buf (1));
+         pragma Assert (Out_PL = PN_Len);
+         pragma Assert
+           (for all K in 0 .. Out_PL - 1 =>
+              Work (PN_Offset + K) = Buf (PN_Offset + K));
+         pragma Assert
+           (for all I in Work'Range =>
+              (if I /= 1 and then (I < PN_Offset or else I >= PN_Offset + Out_PL)
+               then Work (I) = Mid (I) and then Mid (I) = Buf (I)));
+      end;
+      pragma Assert (for all I in Work'Range => Work (I) = Buf (I));
+   end Lemma_Header_Protection_Roundtrip;
 
 end Sparquic.Crypto;

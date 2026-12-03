@@ -37,7 +37,16 @@ fi
 # 2. Clone upstream Q3Fuzz and apply deterministic non-blocking harness patch
 git clone --depth 1 https://github.com/IsaJafarov/Q3Fuzz.git "$WORK_TMP/Q3Fuzz"
 git -C "$WORK_TMP/Q3Fuzz" apply --whitespace=nowarn "$ROOT_DIR/tests/fuzz/q3fuzz_compat.patch"
-mkdir -p "$HOME/hypothesis-db" "$WORK_TMP/www"
+mkdir -p "$WORK_TMP/hypothesis-db" "$WORK_TMP/www"
+python3 - "$WORK_TMP/Q3Fuzz" "$WORK_TMP/hypothesis-db" <<'PY'
+import pathlib, sys
+q3_root = pathlib.Path(sys.argv[1])
+hyp_db = sys.argv[2]
+for pyf in q3_root.rglob("*.py"):
+    txt = pyf.read_text(encoding="utf-8", errors="replace")
+    if "/home/ubuntu/hypothesis-db" in txt:
+        pyf.write_text(txt.replace("/home/ubuntu/hypothesis-db", hyp_db), encoding="utf-8")
+PY
 printf '<html><body>Sparquic HTTP/3 Fuzz Target</body></html>\n' > "$WORK_TMP/www/index.html"
 
 # 3. Build verify-mode Sparquic server & client (all SPARK contracts & Ada runtime checks ON)

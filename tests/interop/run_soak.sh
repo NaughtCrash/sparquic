@@ -13,10 +13,13 @@ fi
 
 SOAK_TMP="$(mktemp -d /tmp/spark_quic_soak.XXXXXX)"
 SERVER_PID=""
+SUPERVISOR_PID=""
 cleanup() {
   if [ -n "$SERVER_PID" ] && kill -0 "$SERVER_PID" 2>/dev/null; then
     kill -TERM "$SERVER_PID" 2>/dev/null || true
-    wait "$SERVER_PID" 2>/dev/null || true
+  fi
+  if [ -n "$SUPERVISOR_PID" ] && kill -0 "$SUPERVISOR_PID" 2>/dev/null; then
+    wait "$SUPERVISOR_PID" 2>/dev/null || true
   fi
   rm -rf "$SOAK_TMP"
 }
@@ -31,12 +34,19 @@ get_rss_kib() {
   fi
 }
 
-get_hwm_kib() {
+get_linux_vmhwm_kib() {
   local pid="$1"
   if [ -r "/proc/$pid/status" ]; then
     awk '/^VmHWM:/ { print $2 }' "/proc/$pid/status"
   else
-    ps -o rss= -p "$pid" | tr -d ' '
+    echo 0
+  fi
+}
+
+update_max_rss() {
+  local val="$1"
+  if [ -n "$val" ] && [ "$val" -gt "$MAX_SAMPLED_RSS" ]; then
+    MAX_SAMPLED_RSS="$val"
   fi
 }
 
@@ -84,31 +94,50 @@ sed -i.bak 's/^drain_period_ms.*/drain_period_ms = 250/' "$SOAK_TMP/soak.propert
 echo "=== Building bench_loadgen ==="
 (cd "$ROOT_DIR/tests/interop/go_quic_client" && go build -o "$SOAK_TMP/bench_loadgen" ./cmd/bench_loadgen)
 
-# 3. Launch 4-worker release server
+# 3. Launch 4-worker release server via wait4() supervisor to capture true kernel ru_maxrss HWM
 OS_NAME="$(uname -s)-$(uname -m)"
 USE_REUSEPORT=""
 if [ "$(uname -s)" = "Linux" ]; then
   USE_REUSEPORT="--reuseport"
 fi
 
-"$SERVER_BIN" \
-  --workers 4 \
-  $USE_REUSEPORT \
-  --cert "$SOAK_TMP/srv.pem" \
-  --key "$SOAK_TMP/srv.key" \
-  --www "$SOAK_TMP/www" \
-  --config "$SOAK_TMP/soak.properties" \
-  --port "$SOAK_PORT" > "$SOAK_TMP/server.log" 2>&1 &
-SERVER_PID=$!
-sleep 0.5
+python3 - "$SOAK_TMP/server.pid" "$SOAK_TMP/hwm_kib.txt" "$SOAK_TMP/server.log" \
+  "$SERVER_BIN" --workers 4 $USE_REUSEPORT \
+  --cert "$SOAK_TMP/srv.pem" --key "$SOAK_TMP/srv.key" \
+  --www "$SOAK_TMP/www" --config "$SOAK_TMP/soak.properties" \
+  --port "$SOAK_PORT" <<'PY' &
+import os, subprocess, sys
 
-if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+pid_file, hwm_file, log_file = sys.argv[1], sys.argv[2], sys.argv[3]
+cmd = sys.argv[4:]
+with open(log_file, "wb") as lf:
+    proc = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT)
+with open(pid_file, "w", encoding="utf-8") as pf:
+    pf.write(f"{proc.pid}\n")
+_, status, ru = os.wait4(proc.pid, 0)
+# macOS XNU ru_maxrss is bytes; Linux/BSD ru_maxrss is KiB
+hwm_kib = ru.ru_maxrss // 1024 if sys.platform == "darwin" else ru.ru_maxrss
+with open(hwm_file, "w", encoding="utf-8") as hf:
+    hf.write(f"{hwm_kib}\n")
+sys.exit(os.waitstatus_to_exitcode(status))
+PY
+SUPERVISOR_PID=$!
+
+for _ in $(seq 1 30); do
+  [ -s "$SOAK_TMP/server.pid" ] && break
+  sleep 0.05
+done
+SERVER_PID="$(tr -d ' \n' < "$SOAK_TMP/server.pid")"
+sleep 0.45
+
+if [ -z "$SERVER_PID" ] || ! kill -0 "$SERVER_PID" 2>/dev/null; then
   echo "ERROR: server exited prematurely" >&2
   cat "$SOAK_TMP/server.log" >&2
   exit 1
 fi
 
 IDLE_START_RSS="$(get_rss_kib "$SERVER_PID")"
+MAX_SAMPLED_RSS="$IDLE_START_RSS"
 echo "=== Sustained Soak Test ($OS_NAME, pid=$SERVER_PID, workers=4, waves=$SOAK_WAVES) ==="
 echo "Initial idle RSS: ${IDLE_START_RSS} KiB"
 printf "%-6s | %-10s | %-18s | %-18s | %-18s | %-18s\n" \
@@ -134,9 +163,13 @@ for w in $(seq 1 "$SOAK_WAVES"); do
   fi
 
   J_HS=$("$SOAK_TMP/bench_loadgen" -addr "127.0.0.1:$SOAK_PORT" -ca "$SOAK_TMP/ca.pem" -mode handshake_churn -conns 16 -ops 150)
+  update_max_rss "$(get_rss_kib "$SERVER_PID")"
   J_H3=$("$SOAK_TMP/bench_loadgen" -addr "127.0.0.1:$SOAK_PORT" -ca "$SOAK_TMP/ca.pem" -mode h3_healthz     -conns 32 -ops 400)
+  update_max_rss "$(get_rss_kib "$SERVER_PID")"
   J_EC=$("$SOAK_TMP/bench_loadgen" -addr "127.0.0.1:$SOAK_PORT" -ca "$SOAK_TMP/ca.pem" -mode stream_echo_4k -conns 16 -ops 250)
+  update_max_rss "$(get_rss_kib "$SERVER_PID")"
   J_ST=$("$SOAK_TMP/bench_loadgen" -addr "127.0.0.1:$SOAK_PORT" -ca "$SOAK_TMP/ca.pem" -mode h3_static_128k -conns 16 -ops 40)
+  update_max_rss "$(get_rss_kib "$SERVER_PID")"
 
   for J in "$J_HS" "$J_H3" "$J_EC" "$J_ST"; do
     OPS_I=$(extract_json "$J" "ops")
@@ -159,6 +192,7 @@ for w in $(seq 1 "$SOAK_WAVES"); do
   ST_P99=$(printf "%.0f" "$(extract_json "$J_ST" "p99_us")")
 
   CUR_RSS="$(get_rss_kib "$SERVER_PID")"
+  update_max_rss "$CUR_RSS"
   if [ "$w" -le 3 ] && [ "$CUR_RSS" -gt "$W2_RSS" ]; then
     W2_RSS="$CUR_RSS"
   fi
@@ -169,11 +203,12 @@ for w in $(seq 1 "$SOAK_WAVES"); do
 done
 
 SOAK_ELAPSED=$(( $(date +%s) - SOAK_T0 ))
-PEAK_HWM="$(get_hwm_kib "$SERVER_PID")"
+LINUX_HWM="$(get_linux_vmhwm_kib "$SERVER_PID")"
 
 # 4. Let idle_timeout_ms + drain_period_ms expire all connections, then verify post-idle RSS & liveness
 sleep 4.6
 POST_IDLE_RSS="$(get_rss_kib "$SERVER_PID")"
+update_max_rss "$POST_IDLE_RSS"
 J_POST=$("$SOAK_TMP/bench_loadgen" -addr "127.0.0.1:$SOAK_PORT" -ca "$SOAK_TMP/ca.pem" -mode h3_healthz -conns 4 -ops 50)
 POST_ERR=$(extract_json "$J_POST" "errors")
 if [ "$POST_ERR" -ne 0 ]; then
@@ -181,10 +216,34 @@ if [ "$POST_ERR" -ne 0 ]; then
   exit 1
 fi
 
+LINUX_HWM_END="$(get_linux_vmhwm_kib "$SERVER_PID")"
+if [ "$LINUX_HWM_END" -gt "$LINUX_HWM" ]; then
+  LINUX_HWM="$LINUX_HWM_END"
+fi
+
+# Stop server first so wait4() captures kernel ru_maxrss (macOS resident_size_max / Linux VmHWM)
+kill -TERM "$SERVER_PID"
+wait "$SUPERVISOR_PID"
+SERVER_PID=""
+SUPERVISOR_PID=""
+
+RUSAGE_HWM=0
+if [ -s "$SOAK_TMP/hwm_kib.txt" ]; then
+  RUSAGE_HWM="$(tr -d ' \n' < "$SOAK_TMP/hwm_kib.txt")"
+fi
+
+PEAK_HWM="$MAX_SAMPLED_RSS"
+if [ "$LINUX_HWM" -gt "$PEAK_HWM" ]; then
+  PEAK_HWM="$LINUX_HWM"
+fi
+if [ "$RUSAGE_HWM" -gt "$PEAK_HWM" ]; then
+  PEAK_HWM="$RUSAGE_HWM"
+fi
+
 echo "------------------------------------------------------------------------------------------------------------"
 echo "Elapsed wall time   : ${SOAK_ELAPSED}s"
 echo "Total operations    : $(( TOTAL_OPS + 200 )) (errors: $TOTAL_ERRS)"
-echo "RSS trajectory (KiB): start=${IDLE_START_RSS} -> W2_warm=${W2_RSS} -> W${SOAK_WAVES}=${LAST_RSS} -> post_idle=${POST_IDLE_RSS} (HWM=${PEAK_HWM})"
+echo "RSS trajectory (KiB): start=${IDLE_START_RSS} -> W2_warm=${W2_RSS} -> W${SOAK_WAVES}=${LAST_RSS} -> post_idle=${POST_IDLE_RSS} (HWM=${PEAK_HWM}, max_sampled=${MAX_SAMPLED_RSS})"
 
 if [ "$W2_RSS" -gt 0 ]; then
   DRIFT_KIB=$(( LAST_RSS - W2_RSS ))
@@ -196,8 +255,5 @@ if [ "$W2_RSS" -gt 0 ]; then
   fi
 fi
 
-kill -TERM "$SERVER_PID"
-wait "$SERVER_PID"
-SERVER_PID=""
 grep "SPARK QUIC metrics:" "$SOAK_TMP/server.log" || true
 echo "=== SOAK VALIDATION PASSED ($OS_NAME) ==="

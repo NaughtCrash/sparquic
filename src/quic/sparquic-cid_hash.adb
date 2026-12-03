@@ -23,14 +23,25 @@ is
       B : CID_Bucket_Index := Start_B;
    begin
       for Step in CID_Bucket_Index loop
-         pragma Loop_Invariant (True);
+         pragma Loop_Invariant
+           (B = (if Start_B + Step < CID_Hash_Buckets then Start_B + Step
+                 else Start_B + Step - CID_Hash_Buckets));
+         pragma Loop_Invariant
+           (Buckets = Buckets'Loop_Entry and then Slot_Bucket = Slot_Bucket'Loop_Entry);
+         --  Every bucket probed so far (circular range [Start_B, Start_B + Step)) is occupied.
+         pragma Loop_Invariant
+           (for all X in CID_Bucket_Index =>
+              (if (X >= Start_B and then X < Start_B + Step)
+                 or else X < Start_B + Step - CID_Hash_Buckets
+               then Buckets (X) /= 0));
          if Buckets (B) = 0 then
             Buckets (B) := Idx;
             Slot_Bucket (Idx) := B + 1;
-            exit;
+            return;
          end if;
-         B := (if B = CID_Hash_Buckets - 1 then 0 else B + 1);
+         B := Next_Bucket (B);
       end loop;
+      pragma Assert (for all X in CID_Bucket_Index => Buckets (X) /= 0);
    end Insert_Bucket_Slot;
 
    procedure Remove_Bucket_Slot
@@ -94,14 +105,17 @@ is
       end if;
 
       for Step in CID_Bucket_Index loop
-         pragma Loop_Invariant (True);
+         pragma Loop_Invariant
+           (Alt_Buckets = Alt_Buckets'Loop_Entry
+            and then Alt_Bucket = Alt_Bucket'Loop_Entry
+            and then Alt_Hash = Alt_Hash'Loop_Entry);
          if Alt_Buckets (B) = 0 then
             Alt_Buckets (B) := Idx;
             Alt_Bucket (Idx, Reg) := B + 1;
             Alt_Hash (Idx, Reg) := H;
             exit;
          end if;
-         B := (if B = CID_Hash_Buckets - 1 then 0 else B + 1);
+         B := Next_Bucket (B);
       end loop;
    end Insert_Alt_Slot;
 
@@ -121,6 +135,17 @@ is
             Alt_Bucket (Idx, K) := 0;
             Remove_Bucket_Slot (Alt_Buckets, Alt_Tombs, AB_Pos, Idx);
          end;
+         pragma Loop_Invariant
+           ((for all K2 in Alt_Reg_Index'First .. K =>
+               Alt_Hash (Idx, K2) = 0 and then Alt_Bucket (Idx, K2) = 0)
+            and then (for all J in Conn_Idx_Range =>
+                        (for all K2 in Alt_Reg_Index =>
+                           (if J /= Idx then
+                              Alt_Hash (J, K2) = Alt_Hash'Loop_Entry (J, K2)
+                              and then Alt_Bucket (J, K2) = Alt_Bucket'Loop_Entry (J, K2))))
+            and then (for all B in CID_Bucket_Index =>
+                        Alt_Buckets (B) = Alt_Buckets'Loop_Entry (B)
+                        or else (Alt_Buckets'Loop_Entry (B) = Idx and then Alt_Buckets (B) = 0)));
       end loop;
    end Clear_Conn_Alt_Buckets;
 

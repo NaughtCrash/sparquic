@@ -29,10 +29,14 @@ package Sparquic.Recovery is
 
    Max_Icbrt_Result : constant U64 := 2_642_245;
 
-   --  Exact pure-SPARK integer cube root floor(X^(1/3)) for RFC 9438 CUBIC K computation.
+   --  Exact pure-SPARK integer cube root floor(X^(1/3)) for RFC 9438 CUBIC K computation:
+   --  lower bound R^3 <= X and upper bound (R+1)^3 > X (unless R is the U64 cap).
    function Icbrt (X : U64) return U64 with
-     Post => Icbrt'Result <= Max_Icbrt_Result
-       and then Icbrt'Result * Icbrt'Result * Icbrt'Result <= X;
+     Global => null,
+     Post   => Icbrt'Result <= Max_Icbrt_Result
+       and then Icbrt'Result * Icbrt'Result * Icbrt'Result <= X
+       and then (Icbrt'Result = Max_Icbrt_Result
+                 or else (Icbrt'Result + 1) * (Icbrt'Result + 1) * (Icbrt'Result + 1) > X);
 
    type RTT_State is record
       Has_Sample      : Boolean;
@@ -200,27 +204,65 @@ package Sparquic.Recovery is
    with
      Post => Ctx.Algo = Algo;
 
+   --  Independent RFC 9002 §5.3 reference helpers.
+   function Abs_Diff (A, B : U64) return U64 is
+     (if A >= B then A - B else B - A)
+   with Global => null;
+
+   --  adjusted_rtt = latest_rtt - ack_delay only when latest_rtt >= min_rtt + ack_delay.
+   function Spec_Adjusted_RTT (Min_RTT, Latest, Ack_Delay : U64) return U64 is
+     (if Latest >= Min_RTT + Ack_Delay then Latest - Ack_Delay else Latest)
+   with Global => null;
+
    --  RFC 9002 Section 5.3: update min_rtt, smoothed_rtt, and rttvar.
    procedure Update_RTT
      (RTT           : in out RTT_State;
       Latest_RTT_Ms : U64;
       Ack_Delay_Ms  : U64)
    with
-     Pre  => Latest_RTT_Ms <= Max_RTT_Ms and then Ack_Delay_Ms <= Max_RTT_Ms,
-     Post => RTT.Has_Sample
+     Global => null,
+     Pre    => Latest_RTT_Ms <= Max_RTT_Ms and then Ack_Delay_Ms <= Max_RTT_Ms,
+     Post   => RTT.Has_Sample
        and then RTT.Latest_RTT_Ms = Latest_RTT_Ms
-       and then RTT.Min_RTT_Ms <= Latest_RTT_Ms;
+       and then RTT.Min_RTT_Ms <= Latest_RTT_Ms
+       and then
+         (if not RTT'Old.Has_Sample then
+            --  RFC 9002 §5.3 first sample.
+            RTT.Min_RTT_Ms = Latest_RTT_Ms
+            and then RTT.Smoothed_RTT_Ms = Latest_RTT_Ms
+            and then RTT.RTT_Var_Ms = Latest_RTT_Ms / 2
+          else
+            RTT.Min_RTT_Ms = U64'Min (RTT'Old.Min_RTT_Ms, Latest_RTT_Ms)
+            --  RFC 9002 §5.3: ack_delay is subtracted only if it keeps the sample >= min_rtt.
+            and then (if RTT'Old.Smoothed_RTT_Ms <= Max_RTT_Ms
+                        and then RTT'Old.RTT_Var_Ms <= Max_RTT_Ms
+                      then
+                        RTT.Smoothed_RTT_Ms =
+                          (7 * RTT'Old.Smoothed_RTT_Ms
+                           + Spec_Adjusted_RTT (RTT.Min_RTT_Ms, Latest_RTT_Ms, Ack_Delay_Ms)) / 8
+                        and then RTT.RTT_Var_Ms =
+                          (3 * RTT'Old.RTT_Var_Ms
+                           + Abs_Diff (RTT'Old.Smoothed_RTT_Ms,
+                                       Spec_Adjusted_RTT
+                                         (RTT.Min_RTT_Ms, Latest_RTT_Ms, Ack_Delay_Ms))) / 4
+                        and then RTT.Smoothed_RTT_Ms <= Max_RTT_Ms
+                        and then RTT.RTT_Var_Ms <= Max_RTT_Ms));
 
-   --  RFC 9002 Section 6.2.1: PTO = (smoothed_rtt + max(4*rttvar, 1) + max_ack_delay) << min(pto, 10)
+   --  RFC 9002 Section 6.2.1: PTO = (smoothed_rtt + max(4*rttvar, kGranularity) + max_ack_delay)
+   --  * 2^min(pto_count, 10).
    function Compute_PTO_Ms
      (RTT              : RTT_State;
       Max_Ack_Delay_Ms : U64;
       PTO_Count        : Natural) return U64
    with
-     Pre  => RTT.Smoothed_RTT_Ms <= Max_RTT_Ms
+     Global => null,
+     Pre    => RTT.Smoothed_RTT_Ms <= Max_RTT_Ms
        and then RTT.RTT_Var_Ms <= Max_RTT_Ms
        and then Max_Ack_Delay_Ms <= Max_RTT_Ms,
-     Post => Compute_PTO_Ms'Result >= Granularity_Ms;
+     Post   => Compute_PTO_Ms'Result >= Granularity_Ms
+       and then Compute_PTO_Ms'Result =
+         (RTT.Smoothed_RTT_Ms + U64'Max (4 * RTT.RTT_Var_Ms, Granularity_Ms) + Max_Ack_Delay_Ms)
+         * 2 ** Natural'Min (PTO_Count, 10);
 
    --  Record a newly sent non-stream packet in-flight (or DPLPMTUD MTU probe).
    procedure On_Packet_Sent
@@ -231,22 +273,74 @@ package Sparquic.Recovery is
       Status       : out Status_Code;
       Is_MTU_Probe : Boolean := False)
    with
-     Post =>
-       (if Status = Ok then
-          Ctx.Bytes_In_Flight = Saturating_Add (Ctx'Old.Bytes_In_Flight, U64 (Size_Bytes)));
+     Global => null,
+     Post   => (Status in Ok | Table_Full)
+       and then Ctx.Last_Sent_PN = Packet_Number_Value'Max (Ctx'Old.Last_Sent_PN, PN)
+       and then Ctx.Congestion_Window = Ctx'Old.Congestion_Window
+       and then Ctx.Largest_Acked = Ctx'Old.Largest_Acked
+       and then
+         (if Status = Ok then
+            Ctx.Bytes_In_Flight = Saturating_Add (Ctx'Old.Bytes_In_Flight, U64 (Size_Bytes))
+            and then Ctx.In_Flight_Count =
+                       (if Ctx'Old.In_Flight_Count < Max_Tracked_Packets
+                        then Ctx'Old.In_Flight_Count + 1 else Ctx'Old.In_Flight_Count)
+            and then (for some I in Track_Index =>
+                        not Ctx'Old.Packets (I).In_Flight
+                        and then Ctx.Packets (I).In_Flight
+                        and then Ctx.Packets (I).PN = PN
+                        and then Ctx.Packets (I).Size_Bytes = Size_Bytes
+                        and then not Ctx.Packets (I).Has_Stream)
+          else
+            Ctx.Bytes_In_Flight = Ctx'Old.Bytes_In_Flight
+            and then Ctx.In_Flight_Count = Ctx'Old.In_Flight_Count
+            and then Ctx.Packets = Ctx'Old.Packets);
 
-   --  RFC 9002 Section 7.1: ECN-CE congestion signal halves CWND at most once per RTT.
+   --  RFC 9002 Section 7.1 / RFC 9000 §13.4.2: an increased ECN-CE count is a congestion
+   --  signal; the window is reduced at most once per recovery period (round trip).
    procedure On_ECN_CE_Event
      (Ctx           : in out Recovery_Context;
       CE_Count      : U64;
-      Largest_Acked : Packet_Number_Value);
+      Largest_Acked : Packet_Number_Value)
+   with
+     Global => null,
+     Post   =>
+       (if CE_Count <= Ctx'Old.Last_Peer_CE_Count then
+          Ctx = Ctx'Old
+        else
+          Ctx.Last_Peer_CE_Count = CE_Count
+          and then Ctx.Algo = Ctx'Old.Algo
+          and then Ctx.Bytes_In_Flight = Ctx'Old.Bytes_In_Flight
+          and then Ctx.In_Flight_Count = Ctx'Old.In_Flight_Count
+          and then Ctx.Largest_Acked = Ctx'Old.Largest_Acked
+          and then Ctx.Packets = Ctx'Old.Packets
+          and then
+            (if Ctx'Old.In_ECN_Recovery and then Largest_Acked <= Ctx'Old.ECN_Recovery_End_PN
+             then
+               Ctx.Congestion_Window = Ctx'Old.Congestion_Window
+               and then Ctx.SSThresh = Ctx'Old.SSThresh
+             else
+               Ctx.In_ECN_Recovery
+               and then Ctx.ECN_Recovery_End_PN = Ctx'Old.Last_Sent_PN
+               and then (if Ctx'Old.Algo /= CC_BBR then
+                           Ctx.Congestion_Window >= Min_Window_Bytes
+                           and then Ctx.Congestion_Window <=
+                                      U64'Max (Ctx'Old.Congestion_Window, Min_Window_Bytes))));
 
    --  RFC 9002 Section 7.7: Packet pacing token bucket (1.25 * CWND / SRTT for RTT >= 2ms).
    procedure Consume_Pacing
      (Ctx     : in out Recovery_Context;
       Bytes   : U64;
       Now_Ms  : U64;
-      Allowed : out Boolean);
+      Allowed : out Boolean)
+   with
+     Global => null,
+     Post   => Ctx.Algo = Ctx'Old.Algo
+       and then Ctx.Bytes_In_Flight = Ctx'Old.Bytes_In_Flight
+       and then Ctx.Congestion_Window = Ctx'Old.Congestion_Window
+       and then Ctx.Packets = Ctx'Old.Packets
+       and then (if not Allowed then
+                   Ctx.Pacing_Tokens < Bytes
+                   and then Ctx.Bytes_In_Flight >= Initial_Window_Bytes);
 
    --  Record a newly sent 1-RTT STREAM packet in-flight so lost ranges can be retransmitted
    --  in a brand-new packet with a fresh packet number (RFC 9000 Section 12.3).
@@ -261,9 +355,30 @@ package Sparquic.Recovery is
       Stream_Fin    : Boolean;
       Status        : out Status_Code)
    with
-     Post =>
-       (if Status = Ok then
-          Ctx.Bytes_In_Flight = Saturating_Add (Ctx'Old.Bytes_In_Flight, U64 (Size_Bytes)));
+     Global => null,
+     Post   => (Status in Ok | Table_Full)
+       and then Ctx.Last_Sent_PN = Packet_Number_Value'Max (Ctx'Old.Last_Sent_PN, PN)
+       and then Ctx.Congestion_Window = Ctx'Old.Congestion_Window
+       and then Ctx.Largest_Acked = Ctx'Old.Largest_Acked
+       and then
+         (if Status = Ok then
+            Ctx.Bytes_In_Flight = Saturating_Add (Ctx'Old.Bytes_In_Flight, U64 (Size_Bytes))
+            and then Ctx.In_Flight_Count =
+                       (if Ctx'Old.In_Flight_Count < Max_Tracked_Packets
+                        then Ctx'Old.In_Flight_Count + 1 else Ctx'Old.In_Flight_Count)
+            and then (for some I in Track_Index =>
+                        not Ctx'Old.Packets (I).In_Flight
+                        and then Ctx.Packets (I).In_Flight
+                        and then Ctx.Packets (I).PN = PN
+                        and then Ctx.Packets (I).Has_Stream
+                        and then Ctx.Packets (I).Stream_ID = Stream_ID
+                        and then Ctx.Packets (I).Stream_Offset = Stream_Offset
+                        and then Ctx.Packets (I).Stream_Len = Stream_Len
+                        and then Ctx.Packets (I).Stream_Fin = Stream_Fin)
+          else
+            Ctx.Bytes_In_Flight = Ctx'Old.Bytes_In_Flight
+            and then Ctx.In_Flight_Count = Ctx'Old.In_Flight_Count
+            and then Ctx.Packets = Ctx'Old.Packets);
 
    --  Process a single-range ACK frame (backward-compatible wrapper).
    procedure On_Ack_Received

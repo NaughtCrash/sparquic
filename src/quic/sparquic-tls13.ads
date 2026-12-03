@@ -253,20 +253,34 @@ package Sparquic.TLS13 is
       Grease_QUIC_Bit                  => False,
       TP_Error                         => Err_No_Error);
 
-   --  RFC 8446 Section 7.1: Derive-Secret(Secret, Label, Transcript_Hash)
+   --  RFC 8446 Section 7.1: Derive-Secret(Secret, Label, Transcript_Hash) =
+   --  HKDF-Expand-Label(Secret, Label, Transcript_Hash, Hash.length), specified
+   --  byte-for-byte against the independent RFC 2104 / RFC 8446 HkdfLabel model.
    function Derive_Secret
      (Secret          : SHA256_Digest;
       Label           : String;
       Transcript_Hash : SHA256_Digest) return SHA256_Digest
    with
-     Pre => Label'Length <= 32;
+     Global => null,
+     Pre    => Label'Length <= 32,
+     Post   => (for all I in 0 .. 31 =>
+                  Derive_Secret'Result (1 + I) =
+                    Spec_HMAC_SHA256
+                      (Secret,
+                       Build_TLS13_HKDF_Info (32, Label, Transcript_Hash)) (1 + I));
 
    function Derive_Secret_384
      (Secret          : SHA384_Digest;
       Label           : String;
       Transcript_Hash : SHA384_Digest) return SHA384_Digest
    with
-     Pre => Label'Length <= 32;
+     Global => null,
+     Pre    => Label'Length <= 32,
+     Post   => (for all I in 0 .. 47 =>
+                  Derive_Secret_384'Result (1 + I) =
+                    HMAC_384
+                      (Secret,
+                       Build_TLS13_HKDF_Info_384 (48, Label, Transcript_Hash)) (1 + I));
 
    --  RFC 8446 Section 7.1: Derive Handshake Secret & QUIC Handshake keys
    --  from X25519 Shared_Secret and SHA256(ClientHello || ServerHello).
@@ -321,7 +335,14 @@ package Sparquic.TLS13 is
    --  Header protection key (HP) is preserved unchanged per RFC 9001 Section 6.1.
    procedure Derive_Next_App_Keys
      (Current : QUIC_Keys;
-      Next    : out QUIC_Keys);
+      Next    : out QUIC_Keys)
+   with
+     Global => null,
+     Post   => Next.Alg = Current.Alg
+       and then Next.Is_V2 = Current.Is_V2
+       and then Next.HP = Current.HP
+       and then Next.HP_256 = Current.HP_256
+       and then Next.HP_RK = Current.HP_RK;
 
    --  RFC 8446 Section 4.4.4: Finished verify_data = HMAC(finished_key, Transcript_Hash).
    function Compute_Finished_Verify_Data
@@ -332,9 +353,17 @@ package Sparquic.TLS13 is
      (Traffic_Secret  : SHA384_Digest;
       Transcript_Hash : SHA384_Digest) return SHA384_Digest;
 
-   --  Constant-time comparison of two 32-byte or 48-byte digests.
-   function Digests_Equal_CT (A, B : SHA256_Digest) return Boolean;
-   function Digests_384_Equal_CT (A, B : SHA384_Digest) return Boolean;
+   --  Branch-free comparison of two 32-byte or 48-byte digests.  The postcondition
+   --  specifies functional equality only; it does NOT prove constant-time execution.
+   function Digests_Equal_CT (A, B : SHA256_Digest) return Boolean
+   with
+     Global => null,
+     Post   => Digests_Equal_CT'Result = (for all I in 1 .. 32 => A (I) = B (I));
+
+   function Digests_384_Equal_CT (A, B : SHA384_Digest) return Boolean
+   with
+     Global => null,
+     Post   => Digests_384_Equal_CT'Result = (for all I in 1 .. 48 => A (I) = B (I));
 
    --  Encode / Decode RFC 9000 Section 18 QUIC Transport Parameters
    procedure Encode_Transport_Params
@@ -489,6 +518,7 @@ package Sparquic.TLS13 is
       Written     : out Natural;
       Status      : out Status_Code)
    with
+     Global         => null,
      Pre            => Buf'First = 1 and then Buf'Length <= Max_Handshake_Buf,
      Contract_Cases =>
        (Offset > Buf'Last or else Buf'Last - Offset + 1 < 36 =>
@@ -496,8 +526,15 @@ package Sparquic.TLS13 is
         others =>
           Status = Ok
           and then Written = 36
-          and then Buf (Offset) = HS_Finished);
+          and then Buf (Offset) = HS_Finished
+          and then Buf (Offset + 1) = 0
+          and then Buf (Offset + 2) = 0
+          and then Buf (Offset + 3) = 32
+          and then (for all I in 1 .. 32 => Buf (Offset + 3 + I) = Verify_Data (I))
+          and then (for all J in Buf'Range =>
+                      (if J < Offset or else J > Offset + 35 then Buf (J) = Buf'Old (J))));
 
+   --  RFC 8446 Section 4.4.4: Finished = HandshakeType(20) || uint24(32) || verify_data.
    procedure Decode_Finished
      (Buf         : Byte_Array;
       Offset      : Positive;
@@ -506,12 +543,30 @@ package Sparquic.TLS13 is
       Consumed    : out Natural;
       Status      : out Status_Code)
    with
-     Pre  => Buf'First = 1
+     Global => null,
+     Pre    => Buf'First = 1
        and then Buf'Length <= Max_Handshake_Buf
        and then Limit <= Buf'Last,
-     Post =>
+     Post   =>
+       (Status in Ok | Buffer_Too_Small | Invalid_Header)
+       and then
+       (if Offset <= Limit
+          and then Limit - Offset + 1 >= 36
+          and then Buf (Offset) = HS_Finished
+          and then Buf (Offset + 1) = 0
+          and then Buf (Offset + 2) = 0
+          and then Buf (Offset + 3) = 32
+        then Status = Ok)
+       and then
        (if Status = Ok then
-          Offset <= Limit and then Consumed = 36
+          Offset <= Limit
+          and then Limit - Offset + 1 >= 36
+          and then Consumed = 36
+          and then Buf (Offset) = HS_Finished
+          and then Natural (Buf (Offset + 1)) * 65536
+                   + Natural (Buf (Offset + 2)) * 256
+                   + Natural (Buf (Offset + 3)) = 32
+          and then (for all I in 1 .. 32 => Verify_Data (I) = Buf (Offset + 3 + I))
         else
           Consumed = 0 and then Verify_Data = Zero_Digest);
 
@@ -579,12 +634,43 @@ package Sparquic.TLS13 is
         else
           Written = 0);
 
+   --  RFC 8446 Section 4.4.3 CertificateVerify context strings (33 bytes each).
+   Server_CV_Context : constant String := "TLS 1.3, server CertificateVerify";
+   Client_CV_Context : constant String := "TLS 1.3, client CertificateVerify";
+
+   --  Independent RFC 8446 Section 4.4.3 signed-content layout:
+   --    64 x 0x20 || context string (33 B) || 0x00 || Transcript-Hash.
+   function Is_CV_Input_Layout
+     (R   : Byte_Array;
+      Ctx : String;
+      TH  : Byte_Array) return Boolean
+   is
+     (R'First = 1
+      and then TH'First = 1
+      and then TH'Length <= 48
+      and then R'Length = 98 + TH'Length
+      and then Ctx'First = 1
+      and then Ctx'Length = 33
+      and then (for all I in 1 .. 64 => R (I) = 16#20#)
+      and then (for all I in 0 .. 32 => R (65 + I) = Byte (Character'Pos (Ctx (1 + I))))
+      and then R (98) = 0
+      and then (for all I in 1 .. TH'Length => R (98 + I) = TH (I)))
+   with Ghost, Global => null;
+
    --  RFC 8446 Section 4.4.3: Build 130-byte (SHA-256) or 146-byte (SHA-384) CertificateVerify input.
    function Build_Cert_Verify_Input
-     (Transcript_Hash : SHA256_Digest) return Cert_Verify_Input;
+     (Transcript_Hash : SHA256_Digest) return Cert_Verify_Input
+   with
+     Global => null,
+     Post   => Is_CV_Input_Layout
+                 (Build_Cert_Verify_Input'Result, Server_CV_Context, Transcript_Hash);
 
    function Build_Cert_Verify_Input_384
-     (Transcript_Hash : SHA384_Digest) return Cert_Verify_Input_384;
+     (Transcript_Hash : SHA384_Digest) return Cert_Verify_Input_384
+   with
+     Global => null,
+     Post   => Is_CV_Input_Layout
+                 (Build_Cert_Verify_Input_384'Result, Server_CV_Context, Transcript_Hash);
 
    procedure Encode_Finished_384
      (Verify_Data : SHA384_Digest;
@@ -803,10 +889,26 @@ package Sparquic.TLS13 is
       Now_Ms             : U64 := 0;
       Max_Early_Age_Ms   : U64 := 60_000)
    with
-     Pre => Buf'First = 1
+     Global => null,
+     Pre    => Buf'First = 1
        and then Buf'Length <= Max_Handshake_Buf
        and then Offset <= Buf'Last
-       and then Full_CH_Len <= Buf'Last - Offset + 1;
+       and then Full_CH_Len <= Buf'Last - Offset + 1,
+     Post   =>
+       --  RFC 8446 §4.2.10 / RFC 9001 §4.6.1: early data is accepted only on an
+       --  authenticated PSK, an offered early_data extension, and a fresh ticket.
+       (if Accepted_Early then
+          Accepted_PSK
+          and then Offered_Early_Data
+          and then Now_Ms >= Issued_Ms
+          and then Now_Ms - Issued_Ms <= Max_Early_Age_Ms)
+       and then
+       --  Fail-closed: no PSK-derived secret or 0-RTT key escapes a rejected binder.
+       (if not Accepted_PSK then
+          not Accepted_Early
+          and then Early_Secret = Zero_Digest
+          and then Early_Secret_384 = Zero_Digest_384)
+       and then (if not Accepted_Early then Client_0RTT_Keys = Zero_Keys);
 
    --  Parse NewSessionTicket (0x04) to recover opaque ticket identity bytes.
    procedure Decode_New_Session_Ticket
@@ -861,10 +963,22 @@ package Sparquic.TLS13 is
       Out_Buf    : out Byte_Array;
       Out_Len    : out Natural)
    with
-     Pre  => CH1'Length <= Max_Handshake_Buf
+     Global => null,
+     Pre    => CH1'Length <= Max_Handshake_Buf
        and then Out_Buf'First = 1
        and then Out_Buf'Length >= 52,
-     Post => Out_Len = (if Use_SHA384 then 52 else 36);
+     Post   => Out_Len = (if Use_SHA384 then 52 else 36)
+       and then Out_Buf (1) = HS_Message_Hash
+       and then Out_Buf (2) = 0
+       and then Out_Buf (3) = 0
+       and then Out_Buf (4) = Byte (Out_Len - 4)
+       and then
+         (if Use_SHA384 then
+            (for all I in 1 .. 48 =>
+               Out_Buf (4 + I) = Sparquic.SHA512.Hash_384 (CH1) (I))
+          else
+            (for all I in 1 .. 32 =>
+               Out_Buf (4 + I) = Sparquic.SHA256.Hash (CH1) (I)));
 
    --  RFC 8446: Encode ServerHello with secp256r1 (0x0017) 65-byte uncompressed key_share.
    procedure Encode_Server_Hello_P256
@@ -969,10 +1083,18 @@ package Sparquic.TLS13 is
 
    --  Build 130B (SHA-256) or 146B (SHA-384) "TLS 1.3, client CertificateVerify" input.
    function Build_Client_Cert_Verify_Input
-     (Transcript_Hash : SHA256_Digest) return Cert_Verify_Input;
+     (Transcript_Hash : SHA256_Digest) return Cert_Verify_Input
+   with
+     Global => null,
+     Post   => Is_CV_Input_Layout
+                 (Build_Client_Cert_Verify_Input'Result, Client_CV_Context, Transcript_Hash);
 
    function Build_Client_Cert_Verify_Input_384
-     (Transcript_Hash : SHA384_Digest) return Cert_Verify_Input_384;
+     (Transcript_Hash : SHA384_Digest) return Cert_Verify_Input_384
+   with
+     Global => null,
+     Post   => Is_CV_Input_Layout
+                 (Build_Client_Cert_Verify_Input_384'Result, Client_CV_Context, Transcript_Hash);
 
    --  Decode client Certificate (0x0B) + CertificateVerify (0x0F) messages from Handshake CRYPTO.
    procedure Decode_Client_Cert_Flight

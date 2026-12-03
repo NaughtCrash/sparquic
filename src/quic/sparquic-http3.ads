@@ -66,9 +66,13 @@ package Sparquic.HTTP3 is
    Default_H3_Priority : constant H3_Priority :=
      (Urgency => Default_H3_Urgency, Incremental => False);
 
+   --  RFC 9114 §4.2.2 / §7.2.4.1 aligned advertised, decoded, and reassembly limits.
+   H3_Max_Field_Section_Size : constant := 16_384;
+   H3_Max_Stream_Accum_Size  : constant := 18_432;
+
    type H3_Settings is record
       QPACK_Max_Table_Capacity : VarInt_Value := 0;
-      Max_Field_Section_Size   : VarInt_Value := 16384;
+      Max_Field_Section_Size   : VarInt_Value := H3_Max_Field_Section_Size;
       QPACK_Blocked_Streams    : VarInt_Value := 0;
       Enable_Connect_Protocol  : Boolean      := False;
       H3_Datagram              : Boolean      := True;
@@ -76,7 +80,7 @@ package Sparquic.HTTP3 is
 
    Default_H3_Settings : constant H3_Settings :=
      (QPACK_Max_Table_Capacity => 0,
-      Max_Field_Section_Size   => 16384,
+      Max_Field_Section_Size   => H3_Max_Field_Section_Size,
       QPACK_Blocked_Streams    => 0,
       Enable_Connect_Protocol  => False,
       H3_Datagram              => True);
@@ -104,7 +108,7 @@ package Sparquic.HTTP3 is
       Status   : out Status_Code)
    with
      Pre  => Buf'First = 1
-       and then Buf'Length <= 8192
+       and then Buf'Length <= H3_Max_Stream_Accum_Size
        and then Offset >= 1
        and then Last <= Buf'Last
        and then Offset <= Last,
@@ -120,8 +124,15 @@ package Sparquic.HTTP3 is
       Written : out Natural;
       Status  : out Status_Code)
    with
-     Pre  => Buf'First = 1 and then Buf'Length >= 64 and then Buf'Length <= Max_Datagram_Size,
-     Post => (if Status = Ok then Written >= 3 and then Written <= Buf'Length else Written = 0);
+     Global => null,
+     Pre    => Buf'First = 1 and then Buf'Length >= 64 and then Buf'Length <= Max_Datagram_Size,
+     Post   => (if Status = Ok then
+                  Written >= 3
+                  and then Written <= Buf'Length
+                  --  RFC 9114 §6.2.1: control stream type 0x00, first frame SETTINGS (0x04).
+                  and then Buf (1) = Byte (H3_Stream_Control)
+                  and then Buf (2) = Byte (H3_Frame_Settings)
+                else Written = 0);
 
    --  Validate & decode a peer SETTINGS frame payload (rejects HTTP/2 0x02..0x05 & duplicates).
    procedure Decode_Settings_Payload
@@ -131,7 +142,12 @@ package Sparquic.HTTP3 is
       Settings : out H3_Settings;
       Status   : out Status_Code)
    with
-     Pre => Payload'First = 1 and then Payload'Length <= 8192 and then Last <= Payload'Last;
+     Global => null,
+     Pre    => Payload'First = 1
+       and then Payload'Length <= H3_Max_Stream_Accum_Size
+       and then Last <= Payload'Last,
+     Post   => (Status in Ok | Invalid_Header)
+       and then (if Offset > Last then Status = Ok and then Settings = Default_H3_Settings);
 
    --  Encode a single HTTP/3 frame (Type + Length + Payload).
    procedure Encode_H3_Frame
@@ -142,8 +158,8 @@ package Sparquic.HTTP3 is
       Status     : out Status_Code)
    with
      Pre  => Buf'First = 1
-       and then Buf'Length <= Max_Datagram_Size
-       and then Payload'Length <= Max_Datagram_Size,
+       and then Buf'Length <= H3_Max_Stream_Accum_Size
+       and then Payload'Length <= H3_Max_Stream_Accum_Size,
      Post => (if Status = Ok then
                 Written >= 2 + Payload'Length and then Written <= Buf'Length
               else
@@ -180,7 +196,7 @@ package Sparquic.HTTP3 is
       Handled   : out Boolean)
    with
      Pre  => Req_Bytes'First = 1
-       and then Req_Bytes'Length <= 8192
+       and then Req_Bytes'Length <= H3_Max_Stream_Accum_Size
        and then Resp_Buf'First = 1
        and then Resp_Buf'Length >= 256
        and then Resp_Buf'Length <= Max_Datagram_Size,
@@ -230,7 +246,7 @@ package Sparquic.HTTP3 is
       Seen_Settings : in out Boolean;
       Events        : out H3_Control_Events)
    with
-     Pre => Buf'First = 1 and then Buf'Length <= Max_Datagram_Size;
+     Pre => Buf'First = 1 and then Buf'Length <= H3_Max_Stream_Accum_Size;
 
    procedure Process_Control_Stream_Incremental
      (Buf           : Byte_Array;
@@ -238,13 +254,22 @@ package Sparquic.HTTP3 is
       Events        : out H3_Control_Events;
       Consumed      : out Natural)
    with
-     Pre  => Buf'First = 1 and then Buf'Length <= Max_Datagram_Size,
-     Post => Consumed <= Buf'Length;
+     Global => null,
+     Pre    => Buf'First = 1 and then Buf'Length <= H3_Max_Stream_Accum_Size,
+     Post   => Consumed <= Buf'Length
+       --  SETTINGS-seen state is monotone; a second SETTINGS is never accepted.
+       and then (if Seen_Settings'Old then Seen_Settings and then not Events.Got_Settings)
+       and then Events.Got_Settings = (Seen_Settings and then not Seen_Settings'Old)
+       --  RFC 9114 §6.2.1: no control frame is consumed before SETTINGS.
+       and then (if Consumed > 0 then Seen_Settings)
+       and then (if Events.Error_Code = H3_Missing_Settings then
+                   not Seen_Settings'Old and then not Seen_Settings);
 
    --  Incremental HTTP/3 request stream start & continuation parsers (O(1) RAM multi-MB bodies).
    type H3_Request_Start_Info is record
       Valid              : Boolean               := False;
       Bad_Headers        : Boolean               := False;
+      Header_Too_Large   : Boolean               := False;
       Proto_Error        : U64                   := 0;
       Is_Head            : Boolean               := False;
       Is_Post_Put        : Boolean               := False;
@@ -265,14 +290,18 @@ package Sparquic.HTTP3 is
      (Req_Bytes : Byte_Array;
       Info      : out H3_Request_Start_Info)
    with
-     Pre  => Req_Bytes'First = 1 and then Req_Bytes'Length <= Max_Datagram_Size,
-     Post => Info.Path_Len <= 256
+     Global => null,
+     Pre    => Req_Bytes'First = 1 and then Req_Bytes'Length <= H3_Max_Stream_Accum_Size,
+     Post   => Info.Path_Len <= 256
        and then Info.Init_Body_Len <= Max_Datagram_Size
-       and then Info.Consumed_Bytes <= Req_Bytes'Length;
+       and then Info.Consumed_Bytes <= Req_Bytes'Length
+       and then (if Info.Header_Too_Large then Info.Valid and then Info.Proto_Error = 0)
+       and then (if Info.Proto_Error /= 0 then not Info.Valid);
 
    type H3_Fast_Request_Info is record
       Valid              : Boolean               := False;
       Bad_Headers        : Boolean               := False;
+      Header_Too_Large   : Boolean               := False;
       Proto_Error        : U64                   := 0;
       Is_Head            : Boolean               := False;
       Is_Post_Put        : Boolean               := False;
@@ -293,10 +322,15 @@ package Sparquic.HTTP3 is
       Info      : out H3_Fast_Request_Info;
       Init_Body : in out Datagram_Buffer)
    with
-     Pre  => Req_Bytes'First = 1 and then Req_Bytes'Length <= Max_Datagram_Size,
-     Post => Info.Path_Len <= 256
+     Global => null,
+     Pre    => Req_Bytes'First = 1 and then Req_Bytes'Length <= H3_Max_Stream_Accum_Size,
+     Post   => Info.Path_Len <= 256
        and then Info.Init_Body_Len <= Max_Datagram_Size
-       and then Info.Consumed_Bytes <= Req_Bytes'Length;
+       and then Info.Consumed_Bytes <= Req_Bytes'Length
+       --  An oversized-but-valid header block is reported as a resource rejection,
+       --  never as a protocol error; any protocol error invalidates the request.
+       and then (if Info.Header_Too_Large then Info.Valid and then Info.Proto_Error = 0)
+       and then (if Info.Proto_Error /= 0 then not Info.Valid);
 
    procedure Parse_H3_Body_Chunk
      (Chunk_Bytes : Byte_Array;
@@ -305,7 +339,7 @@ package Sparquic.HTTP3 is
       Body_Len    : out Natural;
       Proto_Error : out U64)
    with
-     Pre  => Chunk_Bytes'First = 1 and then Chunk_Bytes'Length <= Max_Datagram_Size,
+     Pre  => Chunk_Bytes'First = 1 and then Chunk_Bytes'Length <= H3_Max_Stream_Accum_Size,
      Post => Body_Len <= Max_Datagram_Size;
 
    procedure Parse_H3_Body_Chunk_Incremental
@@ -318,8 +352,29 @@ package Sparquic.HTTP3 is
       Saw_Trailers : in out Boolean;
       Declared_Add : out U64)
    with
-     Pre  => Chunk_Bytes'First = 1 and then Chunk_Bytes'Length <= Max_Datagram_Size,
+     Pre  => Chunk_Bytes'First = 1 and then Chunk_Bytes'Length <= H3_Max_Stream_Accum_Size,
      Post => Body_Len <= Max_Datagram_Size and then Consumed <= Chunk_Bytes'Length;
+
+   --  Byte admissible in a sanitized static path (printable ASCII, no backslash).
+   function Is_Safe_Path_Byte (B : Byte) return Boolean is
+     (B >= 32 and then B < 127 and then B /= Character'Pos ('\'));
+
+   --  Independent traversal-freedom model of a sanitized relative path P (1 .. Len):
+   --  admissible bytes only; no leading '/' or '.'; no trailing '/'; and no "//" or "/."
+   --  (hence no "..", "./", or dot-file path segment can appear).
+   function Is_Traversal_Free_Path (P : Byte_Array; Len : Natural) return Boolean is
+     (P'First = 1
+      and then Len in 1 .. 128
+      and then Len <= P'Length
+      and then (for all I in 1 .. Len => Is_Safe_Path_Byte (P (I)))
+      and then P (1) /= Character'Pos ('/')
+      and then P (1) /= Character'Pos ('.')
+      and then P (Len) /= Character'Pos ('/')
+      and then (for all I in 1 .. Len - 1 =>
+                  (if P (I) = Character'Pos ('/') then
+                     P (I + 1) /= Character'Pos ('/')
+                     and then P (I + 1) /= Character'Pos ('.'))))
+   with Ghost;
 
    --  Sanitize URL path into a safe relative path (strips ?/#, maps "/" -> "index.html",
    --  rejects "..", "\\", "//", dotfiles, NUL, and control characters).
@@ -330,11 +385,17 @@ package Sparquic.HTTP3 is
       Clean_Len  : out Natural;
       Safe       : out Boolean)
    with
-     Pre  => Raw_Path'First = 1
+     Global => null,
+     Pre    => Raw_Path'First = 1
        and then Raw_Len <= Raw_Path'Length
        and then Clean_Path'First = 1
        and then Clean_Path'Length >= 128,
-     Post => (if Safe then Clean_Len in 1 .. 128 else Clean_Len = 0);
+     Post   => (if Safe then
+                  Clean_Len in 1 .. 128
+                  and then Is_Traversal_Free_Path (Clean_Path, Clean_Len)
+                else
+                  Clean_Len = 0
+                  and then (for all I in Clean_Path'Range => Clean_Path (I) = 0));
 
    function Detect_MIME_Type
      (Clean_Path : Byte_Array;

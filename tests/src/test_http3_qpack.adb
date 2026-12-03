@@ -1397,6 +1397,167 @@ package body Test_HTTP3_QPACK is
                    and then Accepts_Auth (Make_Auth_QPACK ("[::ffff:192.0.2.128]:4433"))
                    and then Accepts_Auth (Make_Auth_QPACK ("[0:0:0:0:0:ffff:127.0.0.1]")));
          end;
+
+         --  15. QPACK Exact Value Preservation, 513-1,000B Cookies & 16 KiB Field-Section Alignment
+         declare
+            procedure Append_Cookie_Field
+              (Buf    : in out Byte_Array;
+               Pos    : in out Positive;
+               Val_L  : Natural;
+               Seed   : Natural)
+            is
+               W_Int : Natural;
+               St_I  : Status_Code;
+            begin
+               --  0x55 = Literal with static name reference 5 ("cookie")
+               Buf (Pos) := 16#55#;
+               Pos := Pos + 1;
+               Encode_Prefixed_Int (U64 (Val_L), 7, 16#00#, Buf, Pos, W_Int, St_I);
+               Pos := Pos + W_Int;
+               for K in 1 .. Val_L loop
+                  Buf (Pos + K - 1) :=
+                    Byte (Character'Pos ('a') + ((K + Seed) mod 26));
+               end loop;
+               Pos := Pos + Val_L;
+            end Append_Cookie_Field;
+
+            Q_Buf      : Byte_Array (1 .. 18_400) := [others => 0];
+            Frm_Buf    : Byte_Array (1 .. 18_432) := [others => 0];
+            Pos        : Positive;
+            FW         : Natural;
+            St_Q       : Status_Code;
+            Dec_Full   : Decoded_Headers;
+            Sum_Res    : Request_Header_Summary;
+            Fast_Info  : H3_Fast_Request_Info;
+            Start_Info : H3_Request_Start_Info;
+            Scratch_B  : Datagram_Buffer := [others => 0];
+            Prio_R     : H3_Priority;
+            Resp_R     : Byte_Array (1 .. 512) := [others => 0];
+            Resp_RLen  : Natural;
+            Ok_R       : Boolean;
+            Hdr_431    : H3_Frame_Header;
+            HC_431     : Natural;
+            Dec_431    : Decoded_Headers;
+            Exact_300  : Boolean := True;
+            Exact_1000 : Boolean := True;
+         begin
+            --  15a. Direct Decode_Field_Section preserves 300-byte and 1,000-byte values verbatim
+            Q_Buf (1 .. 18) :=
+              [16#00#, 16#00#, 16#D1#, 16#D7#,
+               16#50#, 16#09#, Character'Pos ('l'), Character'Pos ('o'),
+               Character'Pos ('c'), Character'Pos ('a'), Character'Pos ('l'),
+               Character'Pos ('h'), Character'Pos ('o'), Character'Pos ('s'),
+               Character'Pos ('t'),
+               16#51#, 16#01#, Character'Pos ('/')];
+            Pos := 19;
+            Append_Cookie_Field (Q_Buf, Pos, 300, 3);
+            Append_Cookie_Field (Q_Buf, Pos, 1_000, 7);
+            Decode_Field_Section (Q_Buf (1 .. Pos - 1), Dec_Full, St_Q);
+            if St_Q = Ok and then Dec_Full.Count = 6 then
+               for K in 1 .. 300 loop
+                  if Dec_Full.Fields (5).Value (K)
+                    /= Byte (Character'Pos ('a') + ((K + 3) mod 26))
+                  then
+                     Exact_300 := False;
+                  end if;
+               end loop;
+               for K in 1 .. 1_000 loop
+                  if Dec_Full.Fields (6).Value (K)
+                    /= Byte (Character'Pos ('a') + ((K + 7) mod 26))
+                  then
+                     Exact_1000 := False;
+                  end if;
+               end loop;
+            else
+               Exact_300  := False;
+               Exact_1000 := False;
+            end if;
+            Check ("QPACK Decode_Field_Section preserves 300B and 1,000B header values verbatim",
+                   St_Q = Ok
+                   and then Dec_Full.Count = 6
+                   and then Dec_Full.Fields (5).Value_Len = 300
+                   and then Dec_Full.Fields (6).Value_Len = 1_000
+                   and then Exact_300
+                   and then Exact_1000);
+
+            --  15b. Direct Decode_Field_Section rejects >Max_Header_Val_Len (5,000B) with Buffer_Too_Small
+            Pos := 19;
+            Append_Cookie_Field (Q_Buf, Pos, 5_000, 1);
+            Decode_Field_Section (Q_Buf (1 .. Pos - 1), Dec_Full, St_Q);
+            Check ("QPACK Decode_Field_Section rejects valid 5,000B value with Buffer_Too_Small (no truncation)",
+                   St_Q = Buffer_Too_Small and then Dec_Full.Count = 0);
+
+            --  Corrupt trailing QPACK instruction after 5,000B value must still return Invalid_Header!
+            Q_Buf (Pos) := 16#80#; --  dynamic table reference with T=0 (invalid when RIC=0)
+            Decode_Field_Section (Q_Buf (1 .. Pos), Dec_Full, St_Q);
+            Check ("QPACK Decode_Field_Section still classifies malformed QPACK after oversized value as Invalid_Header",
+                   St_Q = Invalid_Header);
+
+            --  15c. HTTP/3 accepts 513B and 1,000B session-cookie values without QPACK_DECOMPRESSION_FAILED
+            Pos := 19;
+            Append_Cookie_Field (Q_Buf, Pos, 513, 5);
+            Append_Cookie_Field (Q_Buf, Pos, 1_000, 11);
+            Encode_H3_Frame (H3_Frame_Headers, Q_Buf (1 .. Pos - 1), Frm_Buf, FW, St_Q);
+            Inspect_H3_Request_Fast (Frm_Buf (1 .. FW), Fast_Info, Scratch_B);
+            Inspect_H3_Request_Start (Frm_Buf (1 .. FW), Start_Info);
+            Handle_H3_Request (Frm_Buf (1 .. FW), Prio_R, Resp_R, Resp_RLen, Ok_R);
+            Check ("HTTP/3 accepts 513B + 1,000B session cookies (200 OK, zero QPACK_DECOMPRESSION_FAILED)",
+                   St_Q = Ok
+                   and then Fast_Info.Valid
+                   and then not Fast_Info.Header_Too_Large
+                   and then Fast_Info.Proto_Error = 0
+                   and then Start_Info.Valid
+                   and then Ok_R
+                   and then Resp_RLen > 10);
+
+            --  15d. Four 450-byte cookies (~1,980B) AND twelve 1,000-byte cookies (~12.6 KiB <= 16 KiB) succeed
+            Pos := 19;
+            for C_Idx in 1 .. 4 loop
+               Append_Cookie_Field (Q_Buf, Pos, 450, C_Idx);
+            end loop;
+            Encode_H3_Frame (H3_Frame_Headers, Q_Buf (1 .. Pos - 1), Frm_Buf, FW, St_Q);
+            Inspect_H3_Request_Fast (Frm_Buf (1 .. FW), Fast_Info, Scratch_B);
+            Check ("HTTP/3 accepts four 450-byte cookie fields (~1,980B <= 16 KiB advertised limit)",
+                   St_Q = Ok
+                   and then Fast_Info.Valid
+                   and then not Fast_Info.Header_Too_Large
+                   and then Fast_Info.Proto_Error = 0);
+
+            Pos := 19;
+            for C_Idx in 1 .. 12 loop
+               Append_Cookie_Field (Q_Buf, Pos, 1_000, C_Idx);
+            end loop;
+            Encode_H3_Frame (H3_Frame_Headers, Q_Buf (1 .. Pos - 1), Frm_Buf, FW, St_Q);
+            Inspect_H3_Request_Fast (Frm_Buf (1 .. FW), Fast_Info, Scratch_B);
+            Check ("HTTP/3 accepts twelve 1,000-byte cookie fields (~12.6 KiB <= 16 KiB advertised limit)",
+                   St_Q = Ok
+                   and then Fast_Info.Valid
+                   and then not Fast_Info.Header_Too_Large
+                   and then Fast_Info.Proto_Error = 0);
+
+            --  15e. Valid QPACK exceeding 16 KiB SETTINGS_MAX_FIELD_SECTION_SIZE responds 431 (never 0x0200)
+            Pos := 19;
+            for C_Idx in 1 .. 16 loop
+               Append_Cookie_Field (Q_Buf, Pos, 1_000, C_Idx);
+            end loop;
+            Decode_Request_Field_Section (Q_Buf (1 .. Pos - 1), Sum_Res, St_Q);
+            Encode_H3_Frame (H3_Frame_Headers, Q_Buf (1 .. Pos - 1), Frm_Buf, FW, St_Q);
+            Inspect_H3_Request_Fast (Frm_Buf (1 .. FW), Fast_Info, Scratch_B);
+            Handle_H3_Request (Frm_Buf (1 .. FW), Prio_R, Resp_R, Resp_RLen, Ok_R);
+            Decode_Frame_Header (Resp_R, 1, Resp_RLen, Hdr_431, HC_431, St_Q);
+            Decode_Field_Section
+              (Resp_R (1 + HC_431 .. HC_431 + Natural (Hdr_431.Payload_Len)),
+               Dec_431, St_Q);
+            Check ("HTTP/3 >16 KiB valid QPACK field section rejected with 431 (not QPACK_DECOMPRESSION_FAILED)",
+                   not Sum_Res.Semantic_Error
+                   and then Fast_Info.Valid
+                   and then Fast_Info.Header_Too_Large
+                   and then Fast_Info.Proto_Error = 0
+                   and then Ok_R
+                   and then St_Q = Ok
+                   and then Dec_431.Has_Status
+                   and then Dec_431.Status_Code = 431);
+         end;
       end;
    end Run;
 

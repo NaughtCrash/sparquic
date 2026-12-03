@@ -103,4 +103,40 @@ package body Sparquic.VarInt is
       pragma Assert (Consumed = Written);
    end Lemma_VarInt_Roundtrip;
 
+   procedure Lemma_VarInt_Nonminimal_Decode
+     (Value : VarInt_Value; Width : VarInt_Length)
+   is
+      Buf      : Byte_Array (1 .. 8) := [others => 0];
+      Decoded  : VarInt_Value;
+      Consumed : Natural;
+      Status   : Status_Code;
+   begin
+      case Width is
+         when 1 =>
+            Buf (1) := Byte (Value);
+         when 2 =>
+            Buf (1) := Byte (16#40#) or Byte (Value / 2**8);
+            Buf (2) := Byte (Value mod 2**8);
+         when 4 =>
+            Buf (1) := Byte (16#80#) or Byte (Value / 2**24);
+            Buf (2) := Byte ((Value / 2**16) mod 2**8);
+            Buf (3) := Byte ((Value / 2**8) mod 2**8);
+            Buf (4) := Byte (Value mod 2**8);
+         when others =>
+            Buf (1) := Byte (16#C0#) or Byte (Value / 2**56);
+            Buf (2) := Byte ((Value / 2**48) mod 2**8);
+            Buf (3) := Byte ((Value / 2**40) mod 2**8);
+            Buf (4) := Byte ((Value / 2**32) mod 2**8);
+            Buf (5) := Byte ((Value / 2**24) mod 2**8);
+            Buf (6) := Byte ((Value / 2**16) mod 2**8);
+            Buf (7) := Byte ((Value / 2**8) mod 2**8);
+            Buf (8) := Byte (Value mod 2**8);
+      end case;
+
+      Decode (Buf, 1, Width, Decoded, Consumed, Status);
+      pragma Assert (Status = Ok);
+      pragma Assert (Consumed = Width);
+      pragma Assert (Decoded = Value);
+   end Lemma_VarInt_Nonminimal_Decode;
+
 end Sparquic.VarInt;

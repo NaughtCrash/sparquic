@@ -14,6 +14,11 @@ package Sparquic.VarInt is
    subtype VarInt_Value is U64 range 0 .. Max_VarInt;
    subtype VarInt_Length is Positive range 1 .. 8;
 
+   function Is_Valid_VarInt_Width (L : Natural) return Boolean is
+     (L = 1 or else L = 2 or else L = 4 or else L = 8)
+   with
+     Global => null;
+
    --  Minimum RFC 9000 encoded byte length for V (1, 2, 4, or 8).
    function Encoded_Length (V : VarInt_Value) return VarInt_Length
    is (if V <= Max_VarInt_1B
@@ -22,7 +27,16 @@ package Sparquic.VarInt is
        then 2
        elsif V <= Max_VarInt_4B
        then 4
-       else 8);
+       else 8)
+   with
+     Global => null,
+     Post   => Is_Valid_VarInt_Width (Encoded_Length'Result)
+       and then ((Encoded_Length'Result = 1) = (V <= Max_VarInt_1B))
+       and then ((Encoded_Length'Result = 2) =
+                   (V > Max_VarInt_1B and then V <= Max_VarInt_2B))
+       and then ((Encoded_Length'Result = 4) =
+                   (V > Max_VarInt_2B and then V <= Max_VarInt_4B))
+       and then ((Encoded_Length'Result = 8) = (V > Max_VarInt_4B));
 
    --  Decoded byte length indicated by the 2-MSB prefix of First_Byte (1, 2, 4, or 8).
    function Prefix_Length (First_Byte : Byte) return VarInt_Length
@@ -30,9 +44,13 @@ package Sparquic.VarInt is
          when 0      => 1,
          when 1      => 2,
          when 2      => 4,
-         when others => 8);
+         when others => 8)
+   with
+     Global => null,
+     Post   => Is_Valid_VarInt_Width (Prefix_Length'Result);
 
    --  Pure specification of big-endian VarInt decoding starting at Buf (Offset).
+   --  Supports both minimal and non-minimal RFC 9000 §16 encodings.
    function Spec_Decode_Value
      (Buf : Byte_Array; Offset : Positive) return VarInt_Value
    is (case Prefix_Length (Buf (Offset)) is
@@ -54,7 +72,8 @@ package Sparquic.VarInt is
            + U64 (Buf (Offset + 6)) * 2 ** 8
            + U64 (Buf (Offset + 7)))
    with
-     Pre =>
+     Global => null,
+     Pre    =>
        Buf'First = 1
        and then Offset <= Buf'Last
        and then Buf'Last - Offset + 1 >= Prefix_Length (Buf (Offset));
@@ -67,7 +86,11 @@ package Sparquic.VarInt is
       Written : out Natural;
       Status  : out Status_Code)
    with
-     Pre            => Buf'First = 1 and then Buf'Length <= Max_Datagram_Size,
+     Global         => null,
+     Depends        => (Buf     => (Buf, Offset, Value),
+                        Written => (Buf, Offset, Value),
+                        Status  => (Buf, Offset, Value)),
+     Pre            => Buf'First = 1 and then Buf'Length <= 65_536,
      Contract_Cases =>
        (Offset > Buf'Last
         or else Buf'Last - Offset + 1 < Encoded_Length (Value) =>
@@ -94,8 +117,10 @@ package Sparquic.VarInt is
       Consumed : out Natural;
       Status   : out Status_Code)
    with
+     Global         => null,
+     Depends        => ((Value, Consumed, Status) => (Buf, Offset, Limit)),
      Pre            =>
-       Buf'First = 1 and then Buf'Length <= 8192 and then Limit <= Buf'Last,
+       Buf'First = 1 and then Buf'Length <= 65_536 and then Limit <= Buf'Last,
      Contract_Cases =>
        (Offset > Limit                                             =>
           Status = Buffer_Too_Small and then Value = 0 and then Consumed = 0,
@@ -104,6 +129,7 @@ package Sparquic.VarInt is
           Status = Buffer_Too_Small and then Value = 0 and then Consumed = 0,
         others                                                     =>
           Status = Ok
+          and then Is_Valid_VarInt_Width (Consumed)
           and then Consumed = Prefix_Length (Buf (Offset))
           and then Offset + Consumed - 1 <= Limit
           and then Value = Spec_Decode_Value (Buf, Offset));
@@ -111,6 +137,19 @@ package Sparquic.VarInt is
    --  Platinum Ghost Lemma: Encode followed by Decode always recovers exact Value.
    procedure Lemma_VarInt_Roundtrip
      (Value : VarInt_Value; Offset : Buffer_Index)
-   with Ghost, Pre => Max_Datagram_Size - Offset + 1 >= Encoded_Length (Value);
+   with
+     Ghost,
+     Global => null,
+     Pre    => Max_Datagram_Size - Offset + 1 >= Encoded_Length (Value);
+
+   --  Ghost Lemma: RFC 9000 §16 non-minimal 2/4/8-byte encodings of smaller
+   --  values decode cleanly with exact Value and Consumed = Width.
+   procedure Lemma_VarInt_Nonminimal_Decode
+     (Value : VarInt_Value; Width : VarInt_Length)
+   with
+     Ghost,
+     Global => null,
+     Pre    => Is_Valid_VarInt_Width (Width)
+       and then Width >= Encoded_Length (Value);
 
 end Sparquic.VarInt;

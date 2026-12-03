@@ -15,9 +15,24 @@ project Sparquic is
    type Target_OS_Type is ("darwin", "linux", "windows");
    Target_OS : Target_OS_Type := external ("TARGET_OS", "darwin");
 
-   C_Arch      := external ("QUIC_C_ARCH", "-O3");
-   OpenSSL_Inc := external ("OPENSSL_INC", "/opt/homebrew/opt/openssl@3/include");
-   OpenSSL_Lib := external ("OPENSSL_LIB", "/opt/homebrew/opt/openssl@3/lib");
+   C_Arch := external ("QUIC_C_ARCH", "-O3");
+
+   Default_OpenSSL_Inc := "/usr/include";
+   Default_OpenSSL_Lib := "/usr/lib";
+   case Target_OS is
+      when "darwin" =>
+         Default_OpenSSL_Inc := "/opt/homebrew/opt/openssl@3/include";
+         Default_OpenSSL_Lib := "/opt/homebrew/opt/openssl@3/lib";
+      when "linux" =>
+         Default_OpenSSL_Inc := "/usr/include";
+         Default_OpenSSL_Lib := "/usr/lib";
+      when "windows" =>
+         Default_OpenSSL_Inc := "/ucrt64/include";
+         Default_OpenSSL_Lib := "/ucrt64/lib";
+   end case;
+
+   OpenSSL_Inc := external ("OPENSSL_INC", Default_OpenSSL_Inc);
+   OpenSSL_Lib := external ("OPENSSL_LIB", Default_OpenSSL_Lib);
 
    case Enable_QUIC is
       when "on" =>

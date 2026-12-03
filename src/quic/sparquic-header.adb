@@ -219,15 +219,31 @@ package body Sparquic.Header is
       Info.DCID.Length   := DCID_Len;
 
       for I in 1 .. DCID_Len loop
-         pragma Loop_Invariant (Info.DCID.Length = DCID_Len);
          Info.DCID.Data (I) := Buf (Offset + 5 + I);
+         pragma Loop_Invariant
+           (Info.Version = Decode_U32_BE
+              (Buf (Offset + 1), Buf (Offset + 2), Buf (Offset + 3), Buf (Offset + 4))
+            and then Info.Packet_Type = Bits_To_Packet_Type_Ver (First, Info.Version)
+            and then Info.Type_Specific = (First and 16#0F#)
+            and then Info.DCID.Length = DCID_Len
+            and then (for all J in 1 .. I =>
+                        Info.DCID.Data (J) = Buf (Offset + 5 + J)));
       end loop;
 
       Info.SCID.Length := SCID_Len;
       for I in 1 .. SCID_Len loop
-         pragma Loop_Invariant
-           (Info.DCID.Length = DCID_Len and then Info.SCID.Length = SCID_Len);
          Info.SCID.Data (I) := Buf (SCID_At + I);
+         pragma Loop_Invariant
+           (Info.Version = Decode_U32_BE
+              (Buf (Offset + 1), Buf (Offset + 2), Buf (Offset + 3), Buf (Offset + 4))
+            and then Info.Packet_Type = Bits_To_Packet_Type_Ver (First, Info.Version)
+            and then Info.Type_Specific = (First and 16#0F#)
+            and then Info.DCID.Length = DCID_Len
+            and then (for all J in 1 .. DCID_Len =>
+                        Info.DCID.Data (J) = Buf (Offset + 5 + J))
+            and then Info.SCID.Length = SCID_Len
+            and then (for all J in 1 .. I =>
+                        Info.SCID.Data (J) = Buf (SCID_At + J)));
       end loop;
 
       Consumed := 7 + DCID_Len + SCID_Len;
@@ -350,7 +366,12 @@ package body Sparquic.Header is
 
       for I in 1 .. Expected_DCID_Len loop
          Info.DCID.Data (I) := Buf (Offset + I);
-         pragma Loop_Invariant (Info.DCID.Length = Expected_DCID_Len);
+         pragma Loop_Invariant
+           (Info.Spin_Bit = ((First and 16#20#) /= 0)
+            and then Info.Key_Phase = ((First and 16#04#) /= 0)
+            and then Info.Type_Specific = (First and 16#1B#)
+            and then Info.DCID.Length = Expected_DCID_Len
+            and then (for all J in 1 .. I => Info.DCID.Data (J) = Buf (Offset + J)));
       end loop;
 
       Consumed := 1 + Expected_DCID_Len;
@@ -417,7 +438,16 @@ package body Sparquic.Header is
       Out_Packet.Data (Pos) := Byte (Client_SCID.Length);
       Pos := Pos + 1;
       for I in 1 .. Client_SCID.Length loop
-         pragma Loop_Invariant (Pos = 7);
+         pragma Loop_Invariant
+           (Pos = 7
+            and then Out_Packet.Data (1) = 16#C0#
+            and then Out_Packet.Data (2) = 0
+            and then Out_Packet.Data (3) = 0
+            and then Out_Packet.Data (4) = 0
+            and then Out_Packet.Data (5) = 0
+            and then Out_Packet.Data (6) = Byte (Client_SCID.Length)
+            and then (for all J in 1 .. I - 1 =>
+                        Out_Packet.Data (6 + J) = Client_SCID.Data (J)));
          Out_Packet.Data (Pos + I - 1) := Client_SCID.Data (I);
       end loop;
       Pos := Pos + Client_SCID.Length;
@@ -426,7 +456,19 @@ package body Sparquic.Header is
       Out_Packet.Data (Pos) := Byte (Client_DCID.Length);
       Pos := Pos + 1;
       for I in 1 .. Client_DCID.Length loop
-         pragma Loop_Invariant (Pos = 8 + Client_SCID.Length);
+         pragma Loop_Invariant
+           (Pos = 8 + Client_SCID.Length
+            and then Out_Packet.Data (1) = 16#C0#
+            and then Out_Packet.Data (2) = 0
+            and then Out_Packet.Data (3) = 0
+            and then Out_Packet.Data (4) = 0
+            and then Out_Packet.Data (5) = 0
+            and then Out_Packet.Data (6) = Byte (Client_SCID.Length)
+            and then (for all J in 1 .. Client_SCID.Length =>
+                        Out_Packet.Data (6 + J) = Client_SCID.Data (J))
+            and then Out_Packet.Data (7 + Client_SCID.Length) = Byte (Client_DCID.Length)
+            and then (for all J in 1 .. I - 1 =>
+                        Out_Packet.Data (7 + Client_SCID.Length + J) = Client_DCID.Data (J)));
          Out_Packet.Data (Pos + I - 1) := Client_DCID.Data (I);
       end loop;
       Pos := Pos + Client_DCID.Length;
@@ -453,11 +495,16 @@ package body Sparquic.Header is
       --  First byte: Form=0, Fixed=1 -> (Prefix(1) and 0x3F) or 0x40
       Out_Packet.Data (1) := (Prefix (1) and 16#3F#) or 16#40#;
       for I in 2 .. 23 loop
-         pragma Loop_Invariant ((Out_Packet.Data (1) and 16#C0#) = 16#40#);
+         pragma Loop_Invariant
+           (Out_Packet.Data (1) = ((Prefix (1) and 16#3F#) or 16#40#)
+            and then (for all J in 2 .. I - 1 => Out_Packet.Data (J) = Prefix (J)));
          Out_Packet.Data (I) := Prefix (I);
       end loop;
       for I in 1 .. 16 loop
-         pragma Loop_Invariant ((Out_Packet.Data (1) and 16#C0#) = 16#40#);
+         pragma Loop_Invariant
+           (Out_Packet.Data (1) = ((Prefix (1) and 16#3F#) or 16#40#)
+            and then (for all J in 2 .. 23 => Out_Packet.Data (J) = Prefix (J))
+            and then (for all J in 1 .. I - 1 => Out_Packet.Data (23 + J) = Token (J)));
          Out_Packet.Data (23 + I) := Token (I);
       end loop;
       Out_Packet.Length := 39;

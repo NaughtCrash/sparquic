@@ -21,13 +21,8 @@ is
      (P   : HS_Pool_State;
       Idx : Conn_Index) return Saved_HS_Flight
    is
-      S : constant HS_Pool_Slot := P.Slot_Map (Idx);
-   begin
-      if S = 0 then
-         return Empty_HS_Flight;
-      end if;
-      return P.Slots (S).Flight;
-   end Get_Flight;
+     (if P.Slot_Map (Idx) = 0 then Empty_HS_Flight
+      else P.Slots (P.Slot_Map (Idx)).Flight);
 
    procedure Init_HS_Pool (P : out HS_Pool_State) is
    begin
@@ -70,6 +65,10 @@ is
            (not Found
             and then P.Slot_Map (Idx) = 0
             and then Is_Valid_HS_Pool (P));
+         pragma Loop_Invariant
+           (P.High_Water = P.High_Water'Loop_Entry
+            and then (for all J in Conn_Index =>
+                        P.Slot_Map (J) = P.Slot_Map'Loop_Entry (J)));
          if not P.Slots (K).Used then
             P.Slots (K).Used := True;
             if P.Active_Count < Max_HS_Pool_Slots then

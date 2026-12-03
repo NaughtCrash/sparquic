@@ -619,7 +619,10 @@ package body Sparquic.Stream is
       Found := False;
       Idx := Stream_Index'First;
       for I in Stream_Index loop
-         pragma Loop_Invariant (not Found);
+         pragma Loop_Invariant
+           (not Found
+            and then (for all J in Stream_Index'First .. I - 1 =>
+                        M.Streams (J).State = Unused or else M.Streams (J).ID /= Stream_ID));
          if M.Streams (I).State /= Unused and then M.Streams (I).ID = Stream_ID
          then
             Found := True;
@@ -3242,7 +3245,10 @@ package body Sparquic.Stream is
          Static_Off  => 0,
          Static_Size => 0);
       for I in Stream_Index loop
-         pragma Loop_Invariant (not Found);
+         pragma Loop_Invariant
+           (not Found
+            and then (for all J in Stream_Index'First .. I - 1 =>
+                        M.Streams (J).State = Unused or else M.Streams (J).ID /= Stream_ID));
          if M.Streams (I).State /= Unused and then M.Streams (I).ID = Stream_ID then
             Found  := True;
             St_Out :=

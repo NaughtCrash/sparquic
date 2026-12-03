@@ -206,8 +206,9 @@ jobs:
         if: ${{ matrix.is_windows }}
         shell: msys2 {0}
         run: |
-          make test TARGET_OS=windows OPENSSL_INC=/ucrt64/include OPENSSL_LIB=/ucrt64/lib
-          make release TARGET_OS=windows OPENSSL_INC=/ucrt64/include OPENSSL_LIB=/ucrt64/lib
+          gprbuild -p -P sparquic.gpr -XTARGET_OS=windows
+          make test TARGET_OS=windows
+          make release TARGET_OS=windows
           ./bin/quic_server_main.exe --workers 1 --dev-cert --port 4433 > srv_smoke.log 2>&1 &
           SPID=$!
           sleep 1

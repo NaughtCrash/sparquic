@@ -3,7 +3,6 @@ pragma SPARK_Mode (On);
 with Interfaces;
 with SPARKNaCl;
 with SPARKNaCl.MAC;
-with Sparquic.HW_Crypto;
 
 package body Sparquic.ChaCha20_Poly1305 is
 
@@ -152,5 +151,31 @@ package body Sparquic.ChaCha20_Poly1305 is
          Status    := Auth_Failed;
       end if;
    end Open;
+
+   procedure Lemma_ChaCha20_Poly1305_Roundtrip
+     (Key       : ChaCha20_Key;
+      Nonce     : ChaCha20_Nonce;
+      AAD       : Byte_Array;
+      Plaintext : Byte_Array)
+   is
+      CT  : Byte_Array (1 .. Plaintext'Length) := [others => 0];
+      Dec : Byte_Array (1 .. Plaintext'Length) := [others => 0];
+      Tag : Poly1305_Tag;
+      St  : Status_Code;
+   begin
+      Seal (Key, Nonce, AAD, Plaintext, CT, Tag);
+      Lemma_Spec_ChaCha_Ext
+        (Key, Key, Nonce, Nonce,
+         Normalize_Slice (AAD), Normalize_Slice (AAD),
+         Normalize_Slice (CT),
+         Spec_ChaCha_Poly_CT
+           (Key, Nonce, Normalize_Slice (AAD), Normalize_Slice (Plaintext)));
+      Lemma_ChaCha_Poly_Involution
+        (Key, Nonce, Normalize_Slice (AAD), Normalize_Slice (Plaintext));
+      Open (Key, Nonce, AAD, CT, Tag, Dec, St);
+      pragma Assert (St = Ok);
+      pragma Assert (Normalize_Slice (Dec) = Normalize_Slice (Plaintext));
+      pragma Assert (for all I in Plaintext'Range => Dec (I) = Plaintext (I));
+   end Lemma_ChaCha20_Poly1305_Roundtrip;
 
 end Sparquic.ChaCha20_Poly1305;

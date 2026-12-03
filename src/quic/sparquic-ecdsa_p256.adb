@@ -470,6 +470,9 @@ package body Sparquic.ECDSA_P256 is
       if Is_Zero_U256 (X_Raw) and then Is_Zero_U256 (Y_Raw) then
          return False;
       end if;
+      if Is_All_Zero_32 (Pub (2 .. 33)) and then Is_All_Zero_32 (Pub (34 .. 65)) then
+         return False;
+      end if;
 
       --  Check Y^2 == X^3 - 3*X + b (mod p) in Montgomery domain
       X_M   := Fp_Mul (X_Raw, R2_P);
@@ -522,6 +525,11 @@ package body Sparquic.ECDSA_P256 is
       end if;
 
       Shared := To_BE32 (Res_X);
+      if Is_All_Zero_32 (Shared) then
+         Shared := Zero_P256_Scalar;
+         Status := Auth_Failed;
+         return;
+      end if;
       Status := Ok;
    end ECDH_Shared_Secret;
 
@@ -641,6 +649,9 @@ package body Sparquic.ECDSA_P256 is
       Sig_DER : Byte_Array) return Boolean
    is
    begin
+      if not Is_Strict_DER_ECDSA_Sig (Sig_DER) then
+         return False;
+      end if;
       return HW_Crypto.P256_Verify_DER_Bytes (Pub_X, Pub_Y, Msg, Sig_DER);
    end Verify_DER;
 

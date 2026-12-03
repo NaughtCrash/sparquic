@@ -599,73 +599,24 @@ is
       Slot := 0;
    end Free_H3_Frag_Slot;
 
-   procedure Append_H3_Frag
-     (Frag_Pool : in out H3_Frag_Array;
-      Slot      : in out Byte;
-      Bytes     : Byte_Array;
-      Out_Buf   : out Datagram_Buffer;
-      Out_Len   : out Datagram_Length;
-      Ok        : out Boolean)
-   with
-     Pre  => Bytes'First = 1 and then Bytes'Length <= Max_Datagram_Size,
-     Post => (if Ok then
-                Slot in 1 .. Max_H3_Frag_Slots
-                and then Out_Len >= Bytes'Length
-                and then Out_Len <= Max_Datagram_Size
-              else
-                Slot = 0 and then Out_Len = 0)
-   is
-      Idx     : H3_Frag_Slot_Idx;
-      Cur_Len : Datagram_Length;
-   begin
-      Out_Buf := [others => 0];
-      Out_Len := 0;
-      Ok      := False;
-
-      if Slot < 1 or else Natural (Slot) > Max_H3_Frag_Slots then
-         Slot := 0;
-         for K in H3_Frag_Slot_Idx loop
-            pragma Loop_Invariant (Slot = 0);
-            if not Frag_Pool (K).Used then
-               Frag_Pool (K)      := Empty_H3_Frag_Entry;
-               Frag_Pool (K).Used := True;
-               Slot               := Byte (K);
-               exit;
-            end if;
-         end loop;
-         if Slot = 0 then
-            return;
-         end if;
-      end if;
-
-      Idx     := H3_Frag_Slot_Idx (Slot);
-      Cur_Len := Frag_Pool (Idx).Len;
-      if Bytes'Length > Max_Datagram_Size - Cur_Len then
-         Free_H3_Frag_Slot (Frag_Pool, Slot);
-         return;
-      end if;
-
-      for I in 1 .. Bytes'Length loop
-         pragma Loop_Invariant (Cur_Len + Bytes'Length <= Max_Datagram_Size);
-         Frag_Pool (Idx).Data (Cur_Len + I) := Bytes (I);
-      end loop;
-      Frag_Pool (Idx).Len := Cur_Len + Bytes'Length;
-      Out_Len := Frag_Pool (Idx).Len;
-      Out_Buf (1 .. Out_Len) := Frag_Pool (Idx).Data (1 .. Out_Len);
-      Ok      := True;
-   end Append_H3_Frag;
-
    procedure Stash_H3_Frag
      (Frag_Pool : in out H3_Frag_Array;
       Slot      : in out Byte;
       Bytes     : Byte_Array;
       Ok        : out Boolean)
    with
-     Pre  => Bytes'First = 1 and then Bytes'Length <= Max_Datagram_Size,
-     Post => (if Ok then Slot in 1 .. Max_H3_Frag_Slots else Slot = 0)
+     Pre  => Bytes'First = 1 and then Bytes'Length <= Max_H3_Frag_Bytes,
+     Post => (if Ok then
+                Slot in 1 .. Max_H3_Frag_Slots
+                and then Frag_Pool (H3_Frag_Slot_Idx (Slot)).Len >= Bytes'Length
+              else
+                Slot = 0)
    is
+      pragma Compile_Time_Error
+        (Max_H3_Frag_Bytes /= H3_Max_Stream_Accum_Size,
+         "Max_H3_Frag_Bytes must match H3_Max_Stream_Accum_Size");
       Idx     : H3_Frag_Slot_Idx;
-      Cur_Len : Datagram_Length;
+      Cur_Len : H3_Frag_Length;
    begin
       Ok := False;
       if Slot < 1 or else Natural (Slot) > Max_H3_Frag_Slots then
@@ -686,13 +637,13 @@ is
 
       Idx     := H3_Frag_Slot_Idx (Slot);
       Cur_Len := Frag_Pool (Idx).Len;
-      if Bytes'Length > Max_Datagram_Size - Cur_Len then
+      if Bytes'Length > Max_H3_Frag_Bytes - Cur_Len then
          Free_H3_Frag_Slot (Frag_Pool, Slot);
          return;
       end if;
 
       for I in 1 .. Bytes'Length loop
-         pragma Loop_Invariant (Cur_Len + Bytes'Length <= Max_Datagram_Size);
+         pragma Loop_Invariant (Cur_Len + Bytes'Length <= Max_H3_Frag_Bytes);
          Frag_Pool (Idx).Data (Cur_Len + I) := Bytes (I);
       end loop;
       Frag_Pool (Idx).Len := Cur_Len + Bytes'Length;
@@ -704,7 +655,7 @@ is
       Slot      : in out Byte;
       Consumed  : Natural)
    is
-      Idx : H3_Frag_Slot_Idx;
+      Idx   : H3_Frag_Slot_Idx;
       Rem_L : Natural;
    begin
       if Slot < 1 or else Natural (Slot) > Max_H3_Frag_Slots then
@@ -721,7 +672,7 @@ is
       end if;
       Rem_L := Frag_Pool (Idx).Len - Consumed;
       for I in 1 .. Rem_L loop
-         pragma Loop_Invariant (Consumed + Rem_L <= Max_Datagram_Size);
+         pragma Loop_Invariant (Consumed + Rem_L <= Max_H3_Frag_Bytes);
          Frag_Pool (Idx).Data (I) := Frag_Pool (Idx).Data (Consumed + I);
       end loop;
       Frag_Pool (Idx).Len := Rem_L;
@@ -767,30 +718,38 @@ is
          if H_St.Mode = 0 and then (Chunk.Stream_Offset = 0 or else H_St.Frag_Slot > 0) then
             if Chunk.Data.Length > 0 or else H_St.Frag_Slot > 0 then
                declare
-                  Work_B   : Datagram_Buffer := [others => 0];
-                  Work_L   : Datagram_Length;
                   Frag_Ok  : Boolean;
                   Uni_Type : VarInt_Value;
                   Uni_C    : Natural;
                   D_St     : Status_Code;
+                  Work_L   : H3_Frag_Length;
+                  Head_B   : Byte_Array (1 .. 8) := [others => 0];
+                  Head_L   : Natural;
                begin
                   if H_St.Frag_Slot = 0 then
                      Work_L := Chunk.Data.Length;
-                     Work_B (1 .. Work_L) := Chunk.Data.Data (1 .. Work_L);
+                     Head_L := Natural'Min (Work_L, 8);
+                     for K in 1 .. Head_L loop
+                        Head_B (K) := Chunk.Data.Data (K);
+                     end loop;
                   else
-                     Append_H3_Frag
+                     Stash_H3_Frag
                        (Frag_Pool, H_St.Frag_Slot,
-                        Chunk.Data.Data (1 .. Chunk.Data.Length),
-                        Work_B, Work_L, Frag_Ok);
+                        Chunk.Data.Data (1 .. Chunk.Data.Length), Frag_Ok);
                      if not Frag_Ok then
                         Ensure_Valid_Manager (Conn.Streams);
                         Set_H3_Stream_State (Conn.Streams, Chunk.Stream_ID, H_St);
                         H3_Proto_Err := H3_Excessive_Load;
                         return;
                      end if;
+                     Work_L := Frag_Pool (H3_Frag_Slot_Idx (H_St.Frag_Slot)).Len;
+                     Head_L := Natural'Min (Work_L, 8);
+                     for K in 1 .. Head_L loop
+                        Head_B (K) := Frag_Pool (H3_Frag_Slot_Idx (H_St.Frag_Slot)).Data (K);
+                     end loop;
                   end if;
 
-                  Decode (Work_B, 1, Work_L, Uni_Type, Uni_C, D_St);
+                  Decode (Head_B, 1, Head_L, Uni_Type, Uni_C, D_St);
                   if D_St /= Ok or else Uni_C = 0 then
                      if Work_L >= 8 or else Chunk.Is_Fin then
                         Free_H3_Frag_Slot (Frag_Pool, H_St.Frag_Slot);
@@ -800,18 +759,13 @@ is
                         return;
                      end if;
                      if H_St.Frag_Slot = 0 and then Work_L > 0 then
-                        declare
-                           Dummy_B : Datagram_Buffer;
-                           Dummy_L : Datagram_Length;
-                        begin
-                           Append_H3_Frag
-                             (Frag_Pool, H_St.Frag_Slot, Work_B (1 .. Work_L),
-                              Dummy_B, Dummy_L, Frag_Ok);
-                           if not Frag_Ok then
-                              H3_Proto_Err := H3_Excessive_Load;
-                              return;
-                           end if;
-                        end;
+                        Stash_H3_Frag
+                          (Frag_Pool, H_St.Frag_Slot,
+                           Chunk.Data.Data (1 .. Chunk.Data.Length), Frag_Ok);
+                        if not Frag_Ok then
+                           H3_Proto_Err := H3_Excessive_Load;
+                           return;
+                        end if;
                      end if;
                      Ensure_Valid_Manager (Conn.Streams);
                      Set_H3_Stream_State (Conn.Streams, Chunk.Stream_ID, H_St);
@@ -828,64 +782,100 @@ is
                      end if;
                      Conn.Streams.H3_Ctrl_Opened := True;
                      H_St.Mode := 4;
-                     Free_H3_Frag_Slot (Frag_Pool, H_St.Frag_Slot);
-                     if Uni_C < Work_L then
-                        declare
-                           Seen_S : Boolean := False;
-                           Ctrl_E : H3_Control_Events;
-                           Rest_L : constant Positive := Work_L - Uni_C;
-                           Rest_B : Byte_Array (1 .. Rest_L);
-                           Cons_C : Natural;
-                        begin
-                           for K in 1 .. Rest_L loop
-                              pragma Loop_Invariant (Uni_C + Rest_L <= Work_L);
-                              Rest_B (K) := Work_B (Uni_C + K);
-                           end loop;
-                           Process_Control_Stream_Incremental
-                             (Rest_B, Seen_S, Ctrl_E, Cons_C);
-                           if Ctrl_E.Error_Code /= 0 then
-                              Ensure_Valid_Manager (Conn.Streams);
-                              Set_H3_Stream_State (Conn.Streams, Chunk.Stream_ID, H_St);
-                              H3_Proto_Err := Ctrl_E.Error_Code;
-                              return;
-                           end if;
-                           if Seen_S then
-                              H_St.Mode := 5;
-                           end if;
-                           if Ctrl_E.Has_Prio_Update then
-                              Set_Stream_Priority
-                                (Conn.Streams, Ctrl_E.Prio_Stream_ID,
-                                 Stream_Urgency (Ctrl_E.Prio_Value.Urgency),
-                                 Ctrl_E.Prio_Value.Incremental, P_Found);
-                              if not P_Found then
-                                 H3_Proto_Err := 0;
+                     if H_St.Frag_Slot = 0 then
+                        if Uni_C < Chunk.Data.Length then
+                           declare
+                              Seen_S : Boolean := False;
+                              Ctrl_E : H3_Control_Events;
+                              Rest_L : constant Positive := Chunk.Data.Length - Uni_C;
+                              Rest_B : Byte_Array (1 .. Rest_L);
+                              Cons_C : Natural;
+                           begin
+                              for K in 1 .. Rest_L loop
+                                 pragma Loop_Invariant (Uni_C + Rest_L <= Chunk.Data.Length);
+                                 Rest_B (K) := Chunk.Data.Data (Uni_C + K);
+                              end loop;
+                              Process_Control_Stream_Incremental
+                                (Rest_B, Seen_S, Ctrl_E, Cons_C);
+                              if Ctrl_E.Error_Code /= 0 then
+                                 Ensure_Valid_Manager (Conn.Streams);
+                                 Set_H3_Stream_State (Conn.Streams, Chunk.Stream_ID, H_St);
+                                 H3_Proto_Err := Ctrl_E.Error_Code;
+                                 return;
                               end if;
-                           end if;
-                           if Ctrl_E.Got_Goaway then
-                              Conn.Streams.H3_Goaway_Recv := True;
-                              Conn.Streams.H3_Goaway_ID   := Ctrl_E.Goaway_ID;
-                           end if;
-                           if Cons_C < Rest_L then
-                              declare
-                                 Tail_L  : constant Positive := Rest_L - Cons_C;
-                                 Tail_B  : Byte_Array (1 .. Tail_L);
-                                 Dummy_B : Datagram_Buffer;
-                                 Dummy_L : Datagram_Length;
-                              begin
-                                 for K in 1 .. Tail_L loop
-                                    pragma Loop_Invariant (Cons_C + Tail_L <= Rest_L);
-                                    Tail_B (K) := Rest_B (Cons_C + K);
-                                 end loop;
-                                 Append_H3_Frag
-                                   (Frag_Pool, H_St.Frag_Slot, Tail_B,
-                                    Dummy_B, Dummy_L, Frag_Ok);
-                                 if not Frag_Ok then
-                                    H3_Proto_Err := H3_Excessive_Load;
-                                    return;
+                              if Seen_S then
+                                 H_St.Mode := 5;
+                              end if;
+                              if Ctrl_E.Has_Prio_Update then
+                                 Set_Stream_Priority
+                                   (Conn.Streams, Ctrl_E.Prio_Stream_ID,
+                                    Stream_Urgency (Ctrl_E.Prio_Value.Urgency),
+                                    Ctrl_E.Prio_Value.Incremental, P_Found);
+                                 if not P_Found then
+                                    H3_Proto_Err := 0;
                                  end if;
-                              end;
-                           end if;
-                        end;
+                              end if;
+                              if Ctrl_E.Got_Goaway then
+                                 Conn.Streams.H3_Goaway_Recv := True;
+                                 Conn.Streams.H3_Goaway_ID   := Ctrl_E.Goaway_ID;
+                              end if;
+                              if Cons_C < Rest_L then
+                                 declare
+                                    Tail_L : constant Positive := Rest_L - Cons_C;
+                                    Tail_B : Byte_Array (1 .. Tail_L);
+                                 begin
+                                    for K in 1 .. Tail_L loop
+                                       pragma Loop_Invariant (Cons_C + Tail_L <= Rest_L);
+                                       Tail_B (K) := Rest_B (Cons_C + K);
+                                    end loop;
+                                    Stash_H3_Frag (Frag_Pool, H_St.Frag_Slot, Tail_B, Frag_Ok);
+                                    if not Frag_Ok then
+                                       H3_Proto_Err := H3_Excessive_Load;
+                                       return;
+                                    end if;
+                                 end;
+                              end if;
+                           end;
+                        end if;
+                     else
+                        Consume_H3_Frag (Frag_Pool, H_St.Frag_Slot, Uni_C);
+                        if H_St.Frag_Slot in 1 .. Byte (Max_H3_Frag_Slots) then
+                           declare
+                              F_Idx  : constant H3_Frag_Slot_Idx :=
+                                H3_Frag_Slot_Idx (H_St.Frag_Slot);
+                              F_Len  : constant H3_Frag_Length := Frag_Pool (F_Idx).Len;
+                              Seen_S : Boolean := False;
+                              Ctrl_E : H3_Control_Events;
+                              Cons_C : Natural;
+                           begin
+                              Process_Control_Stream_Incremental
+                                (Frag_Pool (F_Idx).Data (1 .. F_Len), Seen_S, Ctrl_E, Cons_C);
+                              if Ctrl_E.Error_Code /= 0 then
+                                 Free_H3_Frag_Slot (Frag_Pool, H_St.Frag_Slot);
+                                 Ensure_Valid_Manager (Conn.Streams);
+                                 Set_H3_Stream_State (Conn.Streams, Chunk.Stream_ID, H_St);
+                                 H3_Proto_Err := Ctrl_E.Error_Code;
+                                 return;
+                              end if;
+                              if Seen_S then
+                                 H_St.Mode := 5;
+                              end if;
+                              if Ctrl_E.Has_Prio_Update then
+                                 Set_Stream_Priority
+                                   (Conn.Streams, Ctrl_E.Prio_Stream_ID,
+                                    Stream_Urgency (Ctrl_E.Prio_Value.Urgency),
+                                    Ctrl_E.Prio_Value.Incremental, P_Found);
+                                 if not P_Found then
+                                    H3_Proto_Err := 0;
+                                 end if;
+                              end if;
+                              if Ctrl_E.Got_Goaway then
+                                 Conn.Streams.H3_Goaway_Recv := True;
+                                 Conn.Streams.H3_Goaway_ID   := Ctrl_E.Goaway_ID;
+                              end if;
+                              Consume_H3_Frag (Frag_Pool, H_St.Frag_Slot, Cons_C);
+                           end;
+                        end if;
                      end if;
                   elsif Uni_Type = H3_Stream_Push then
                      Free_H3_Frag_Slot (Frag_Pool, H_St.Frag_Slot);
@@ -907,40 +897,39 @@ is
                Seen_S  : Boolean := (H_St.Mode = 5);
                Ctrl_E  : H3_Control_Events;
                Cons_C  : Natural;
-               Work_B  : Datagram_Buffer;
-               Work_L  : Datagram_Length;
                Frag_Ok : Boolean;
             begin
                if H_St.Frag_Slot > 0 then
-                  Append_H3_Frag
+                  Stash_H3_Frag
                     (Frag_Pool, H_St.Frag_Slot,
-                     Chunk.Data.Data (1 .. Chunk.Data.Length),
-                     Work_B, Work_L, Frag_Ok);
+                     Chunk.Data.Data (1 .. Chunk.Data.Length), Frag_Ok);
                   if not Frag_Ok then
                      Ensure_Valid_Manager (Conn.Streams);
                      Set_H3_Stream_State (Conn.Streams, Chunk.Stream_ID, H_St);
                      H3_Proto_Err := H3_Excessive_Load;
                      return;
                   end if;
-                  Process_Control_Stream_Incremental
-                    (Work_B (1 .. Work_L), Seen_S, Ctrl_E, Cons_C);
+                  declare
+                     F_Idx : constant H3_Frag_Slot_Idx := H3_Frag_Slot_Idx (H_St.Frag_Slot);
+                     F_Len : constant H3_Frag_Length   := Frag_Pool (F_Idx).Len;
+                  begin
+                     Process_Control_Stream_Incremental
+                       (Frag_Pool (F_Idx).Data (1 .. F_Len), Seen_S, Ctrl_E, Cons_C);
+                  end;
                   Consume_H3_Frag (Frag_Pool, H_St.Frag_Slot, Cons_C);
                else
                   Process_Control_Stream_Incremental
                     (Chunk.Data.Data (1 .. Chunk.Data.Length), Seen_S, Ctrl_E, Cons_C);
                   if Ctrl_E.Error_Code = 0 and then Cons_C < Chunk.Data.Length then
                      declare
-                        Tail_L  : constant Positive := Chunk.Data.Length - Cons_C;
-                        Tail_B  : Byte_Array (1 .. Tail_L);
-                        Dummy_B : Datagram_Buffer;
-                        Dummy_L : Datagram_Length;
+                        Tail_L : constant Positive := Chunk.Data.Length - Cons_C;
+                        Tail_B : Byte_Array (1 .. Tail_L);
                      begin
                         for K in 1 .. Tail_L loop
                            pragma Loop_Invariant (Cons_C + Tail_L <= Chunk.Data.Length);
                            Tail_B (K) := Chunk.Data.Data (Cons_C + K);
                         end loop;
-                        Append_H3_Frag
-                          (Frag_Pool, H_St.Frag_Slot, Tail_B, Dummy_B, Dummy_L, Frag_Ok);
+                        Stash_H3_Frag (Frag_Pool, H_St.Frag_Slot, Tail_B, Frag_Ok);
                         if not Frag_Ok then
                            H3_Proto_Err := H3_Excessive_Load;
                            return;
@@ -1005,27 +994,29 @@ is
             DHdr       : Byte_Array (1 .. 16);
             DHdr_Len   : Natural;
             St         : Status_Code;
-            Work_B     : Datagram_Buffer;
-            Work_L     : Datagram_Length;
             Frag_Ok    : Boolean;
             Empty_B    : constant Byte_Array (1 .. 0) := [others => 0];
          begin
             if Chunk.Data.Length > 0 then
                if H_St.Frag_Slot > 0 then
-                  Append_H3_Frag
+                  Stash_H3_Frag
                     (Frag_Pool, H_St.Frag_Slot,
-                     Chunk.Data.Data (1 .. Chunk.Data.Length),
-                     Work_B, Work_L, Frag_Ok);
+                     Chunk.Data.Data (1 .. Chunk.Data.Length), Frag_Ok);
                   if not Frag_Ok then
                      Ensure_Valid_Manager (Conn.Streams);
                      Set_H3_Stream_State (Conn.Streams, Chunk.Stream_ID, H_St);
                      H3_Proto_Err := H3_Excessive_Load;
                      return;
                   end if;
-                  Parse_H3_Body_Chunk_Incremental
-                    (Work_B (1 .. Work_L),
-                     H_St.Rem_Data, Body_Slice, Slice_Len, Cons_B, Body_Err,
-                     Saw_Tr, Decl_Add);
+                  declare
+                     F_Idx : constant H3_Frag_Slot_Idx := H3_Frag_Slot_Idx (H_St.Frag_Slot);
+                     F_Len : constant H3_Frag_Length   := Frag_Pool (F_Idx).Len;
+                  begin
+                     Parse_H3_Body_Chunk_Incremental
+                       (Frag_Pool (F_Idx).Data (1 .. F_Len),
+                        H_St.Rem_Data, Body_Slice, Slice_Len, Cons_B, Body_Err,
+                        Saw_Tr, Decl_Add);
+                  end;
                   Consume_H3_Frag (Frag_Pool, H_St.Frag_Slot, Cons_B);
                else
                   Parse_H3_Body_Chunk_Incremental
@@ -1034,17 +1025,14 @@ is
                      Saw_Tr, Decl_Add);
                   if Body_Err = 0 and then Cons_B < Chunk.Data.Length then
                      declare
-                        Tail_L  : constant Positive := Chunk.Data.Length - Cons_B;
-                        Tail_B  : Byte_Array (1 .. Tail_L);
-                        Dummy_B : Datagram_Buffer;
-                        Dummy_L : Datagram_Length;
+                        Tail_L : constant Positive := Chunk.Data.Length - Cons_B;
+                        Tail_B : Byte_Array (1 .. Tail_L);
                      begin
                         for K in 1 .. Tail_L loop
                            pragma Loop_Invariant (Cons_B + Tail_L <= Chunk.Data.Length);
                            Tail_B (K) := Chunk.Data.Data (Cons_B + K);
                         end loop;
-                        Append_H3_Frag
-                          (Frag_Pool, H_St.Frag_Slot, Tail_B, Dummy_B, Dummy_L, Frag_Ok);
+                        Stash_H3_Frag (Frag_Pool, H_St.Frag_Slot, Tail_B, Frag_Ok);
                         if not Frag_Ok then
                            H3_Proto_Err := H3_Excessive_Load;
                            return;
@@ -1187,7 +1175,10 @@ is
             end if;
 
             if not Chunk.Is_Fin
-              and then Total_In_Len <= 1100
+              and then not Req.Header_Too_Large
+              and then not Req.Bad_Headers
+              and then Total_In_Len <= Max_H3_Frag_Bytes - Max_Datagram_Size
+              and then Req.Init_Body_Len <= 1100
               and then Req.Rem_Data_Bytes <= 1100
             then
                if Chunk.Data.Length > 0 then
@@ -1205,29 +1196,30 @@ is
                return;
             end if;
          else
-            declare
-               Work_B : Datagram_Buffer := [others => 0];
-               Work_L : Datagram_Length := 0;
-            begin
-               if Chunk.Data.Length > 0 then
-                  Append_H3_Frag
-                    (Frag_Pool, H_St.Frag_Slot,
-                     Chunk.Data.Data (1 .. Chunk.Data.Length),
-                     Work_B, Work_L, Frag_Ok);
-                  if not Frag_Ok then
-                     Ensure_Valid_Manager (Conn.Streams);
-                     Set_H3_Stream_State (Conn.Streams, Chunk.Stream_ID, H_St);
-                     H3_Proto_Err := H3_Excessive_Load;
-                     return;
-                  end if;
-               elsif Natural (H_St.Frag_Slot) <= Max_H3_Frag_Slots then
-                  Work_L := Frag_Pool (H3_Frag_Slot_Idx (H_St.Frag_Slot)).Len;
-                  Work_B (1 .. Work_L) :=
-                    Frag_Pool (H3_Frag_Slot_Idx (H_St.Frag_Slot)).Data (1 .. Work_L);
+            if Chunk.Data.Length > 0 then
+               Stash_H3_Frag
+                 (Frag_Pool, H_St.Frag_Slot,
+                  Chunk.Data.Data (1 .. Chunk.Data.Length), Frag_Ok);
+               if not Frag_Ok then
+                  Ensure_Valid_Manager (Conn.Streams);
+                  Set_H3_Stream_State (Conn.Streams, Chunk.Stream_ID, H_St);
+                  H3_Proto_Err := H3_Excessive_Load;
+                  return;
                end if;
+            elsif Natural (H_St.Frag_Slot) > Max_H3_Frag_Slots then
+               H_St.Frag_Slot := 0;
+               Ensure_Valid_Manager (Conn.Streams);
+               Set_H3_Stream_State (Conn.Streams, Chunk.Stream_ID, H_St);
+               return;
+            end if;
 
-               Total_In_Len := Work_L;
-               Inspect_H3_Request_Fast (Work_B (1 .. Work_L), Req, Body_Scratch);
+            declare
+               F_Idx : constant H3_Frag_Slot_Idx := H3_Frag_Slot_Idx (H_St.Frag_Slot);
+               F_Len : constant H3_Frag_Length   := Frag_Pool (F_Idx).Len;
+            begin
+               Total_In_Len := F_Len;
+               Inspect_H3_Request_Fast
+                 (Frag_Pool (F_Idx).Data (1 .. F_Len), Req, Body_Scratch);
             end;
             if Req.Proto_Error /= 0 then
                Free_H3_Frag_Slot (Frag_Pool, H_St.Frag_Slot);
@@ -1250,7 +1242,10 @@ is
             end if;
 
             if not Chunk.Is_Fin
-              and then Total_In_Len <= 1100
+              and then not Req.Header_Too_Large
+              and then not Req.Bad_Headers
+              and then Total_In_Len <= Max_H3_Frag_Bytes - Max_Datagram_Size
+              and then Req.Init_Body_Len <= 1100
               and then Req.Rem_Data_Bytes <= 1100
             then
                Ensure_Valid_Manager (Conn.Streams);
@@ -1258,11 +1253,39 @@ is
                return;
             end if;
 
-            if Chunk.Is_Fin then
+            if Chunk.Is_Fin or else Req.Header_Too_Large or else Req.Bad_Headers then
                Free_H3_Frag_Slot (Frag_Pool, H_St.Frag_Slot);
             else
                Consume_H3_Frag (Frag_Pool, H_St.Frag_Slot, Req.Consumed_Bytes);
             end if;
+         end if;
+
+         if Req.Header_Too_Large then
+            declare
+               Too_Large_Msg : constant Byte_Array (1 .. 35) :=
+                 [Character'Pos ('4'), Character'Pos ('3'), Character'Pos ('1'),
+                  Character'Pos (' '), Character'Pos ('R'), Character'Pos ('e'),
+                  Character'Pos ('q'), Character'Pos ('u'), Character'Pos ('e'),
+                  Character'Pos ('s'), Character'Pos ('t'), Character'Pos (' '),
+                  Character'Pos ('H'), Character'Pos ('e'), Character'Pos ('a'),
+                  Character'Pos ('d'), Character'Pos ('e'), Character'Pos ('r'),
+                  Character'Pos (' '), Character'Pos ('F'), Character'Pos ('i'),
+                  Character'Pos ('e'), Character'Pos ('l'), Character'Pos ('d'),
+                  Character'Pos ('s'), Character'Pos (' '), Character'Pos ('T'),
+                  Character'Pos ('o'), Character'Pos ('o'), Character'Pos (' '),
+                  Character'Pos ('L'), Character'Pos ('a'), Character'Pos ('r'),
+                  Character'Pos ('g'), Character'Pos ('e')];
+            begin
+               Free_H3_Frag_Slot (Frag_Pool, H_St.Frag_Slot);
+               Send_H3_Small_Response
+                 (Conn, Pool, M, Chunk.Stream_ID, 431,
+                  "text/plain;charset=utf-8", Req.Is_Head, Too_Large_Msg);
+               H_St.Responded := True;
+               H_St.Mode      := 3;
+               Ensure_Valid_Manager (Conn.Streams);
+               Set_H3_Stream_State (Conn.Streams, Chunk.Stream_ID, H_St);
+               return;
+            end;
          end if;
 
          if Chunk.Is_Fin then
@@ -1306,6 +1329,7 @@ is
             declare
                Empty_B : constant Byte_Array (1 .. 0) := [others => 0];
             begin
+               Free_H3_Frag_Slot (Frag_Pool, H_St.Frag_Slot);
                Send_H3_Small_Response
                  (Conn, Pool, M, Chunk.Stream_ID, 400, "text/plain;charset=utf-8", True, Empty_B);
                H_St.Responded := True;
@@ -1327,6 +1351,7 @@ is
            and then Req.Path (7) = Character'Pos ('h')
            and then Req.Path (8) = Character'Pos ('z')
          then
+            Free_H3_Frag_Slot (Frag_Pool, H_St.Frag_Slot);
             for K in 1 .. 39 loop
                Health_Json (K) := Health_B (K);
             end loop;
@@ -1410,6 +1435,7 @@ is
                   Send_Errors      => Tot_Err,
                   Out_Buf          => Prom_Buf,
                   Out_Len          => Prom_Len);
+               Free_H3_Frag_Slot (Frag_Pool, H_St.Frag_Slot);
                Send_H3_Small_Response
                  (Conn, Pool, M, Chunk.Stream_ID, 200,
                   "text/plain; version=0.0.4; charset=utf-8",
@@ -1444,6 +1470,7 @@ is
                   Character'Pos ('o'), Character'Pos ('u'), Character'Pos ('n'),
                   Character'Pos ('d'), 10];
             begin
+               Free_H3_Frag_Slot (Frag_Pool, H_St.Frag_Slot);
                Sanitize_Static_Path (Req.Path, Req.Path_Len, Clean_P, Clean_Len, Safe_OK);
                if not Safe_OK then
                   Send_H3_Small_Response

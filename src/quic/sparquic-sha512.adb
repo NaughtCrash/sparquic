@@ -3,7 +3,6 @@ pragma SPARK_Mode (On);
 with LSC.HMAC_SHA384;
 with LSC.SHA512;
 with LSC.Types;
-with Sparquic.HW_Crypto;
 
 package body Sparquic.SHA512 is
 
@@ -108,35 +107,46 @@ package body Sparquic.SHA512 is
       end if;
    end HKDF_Extract_384;
 
-   procedure HKDF_Expand_Label_Context_384
-     (Secret  : SHA384_Digest;
+   function Build_TLS13_HKDF_Info_384
+     (Out_Len : HKDF_384_Out_Len;
       Label   : String;
-      Context : Byte_Array;
-      Out_Buf : out Byte_Array)
+      Context : Byte_Array) return Byte_Array
    is
-      Prefix         : constant String := "tls13 ";
-      Full_Label_Len : constant Natural := Prefix'Length + Label'Length;
+      Full_Label_Len : constant Natural := TLS13_Prefix_384'Length + Label'Length;
       Info_Len       : constant Natural :=
         2 + 1 + Full_Label_Len + 1 + Context'Length;
       T_In           : Byte_Array (1 .. Info_Len + 1) := [others => 0];
-      Digest         : SHA384_Digest;
       Pos            : Positive;
    begin
-      Out_Buf := [others => 0];
-      T_In (1) := Byte (Out_Buf'Length / 256);
-      T_In (2) := Byte (Out_Buf'Length mod 256);
+      T_In (1) := 0;
+      T_In (2) := Byte (Out_Len);
       T_In (3) := Byte (Full_Label_Len);
       Pos := 4;
 
-      for I in Prefix'Range loop
-         pragma Loop_Invariant (Pos = 4 + (I - Prefix'First));
-         T_In (Pos) := Byte (Character'Pos (Prefix (I)));
+      for I in 0 .. TLS13_Prefix_384'Length - 1 loop
+         pragma Loop_Invariant
+           (Pos = 4 + I
+            and then T_In (1) = 0
+            and then T_In (2) = Byte (Out_Len)
+            and then T_In (3) = Byte (Full_Label_Len)
+            and then (for all J in 0 .. I - 1 =>
+                        T_In (4 + J) = Byte (Character'Pos (TLS13_Prefix_384 (1 + J)))));
+         T_In (Pos) := Byte (Character'Pos (TLS13_Prefix_384 (1 + I)));
          Pos := Pos + 1;
       end loop;
 
-      for I in Label'Range loop
-         pragma Loop_Invariant (Pos = 4 + Prefix'Length + (I - Label'First));
-         T_In (Pos) := Byte (Character'Pos (Label (I)));
+      for I in 0 .. Label'Length - 1 loop
+         pragma Loop_Invariant
+           (Pos = 4 + TLS13_Prefix_384'Length + I
+            and then T_In (1) = 0
+            and then T_In (2) = Byte (Out_Len)
+            and then T_In (3) = Byte (Full_Label_Len)
+            and then (for all J in 0 .. TLS13_Prefix_384'Length - 1 =>
+                        T_In (4 + J) = Byte (Character'Pos (TLS13_Prefix_384 (1 + J))))
+            and then (for all J in 0 .. I - 1 =>
+                        T_In (4 + TLS13_Prefix_384'Length + J) =
+                          Byte (Character'Pos (Label (Label'First + J)))));
+         T_In (Pos) := Byte (Character'Pos (Label (Label'First + I)));
          Pos := Pos + 1;
       end loop;
 
@@ -144,15 +154,40 @@ package body Sparquic.SHA512 is
       Pos := Pos + 1;
 
       for I in 0 .. Context'Length - 1 loop
-         pragma Loop_Invariant (Pos = 5 + Full_Label_Len);
+         pragma Loop_Invariant
+           (Pos = 5 + Full_Label_Len
+            and then T_In (1) = 0
+            and then T_In (2) = Byte (Out_Len)
+            and then T_In (3) = Byte (Full_Label_Len)
+            and then (for all J in 0 .. TLS13_Prefix_384'Length - 1 =>
+                        T_In (4 + J) = Byte (Character'Pos (TLS13_Prefix_384 (1 + J))))
+            and then (for all J in 0 .. Label'Length - 1 =>
+                        T_In (4 + TLS13_Prefix_384'Length + J) =
+                          Byte (Character'Pos (Label (Label'First + J))))
+            and then T_In (4 + Full_Label_Len) = Byte (Context'Length)
+            and then (for all J in 0 .. I - 1 =>
+                        T_In (Pos + J) = Context (Context'First + J)));
          T_In (Pos + I) := Context (Context'First + I);
       end loop;
 
-      T_In (Info_Len + 1) := 1;
-      Digest := HMAC_384 (Secret, T_In);
+      T_In (Info_Len + 1) := 16#01#;
+      return T_In;
+   end Build_TLS13_HKDF_Info_384;
 
+   procedure HKDF_Expand_Label_Context_384
+     (Secret  : SHA384_Digest;
+      Label   : String;
+      Context : Byte_Array;
+      Out_Buf : out Byte_Array)
+   is
+      Digest : constant SHA384_Digest :=
+        HMAC_384
+          (Secret, Build_TLS13_HKDF_Info_384 (Out_Buf'Length, Label, Context));
+   begin
+      Out_Buf := [others => 0];
       for I in 0 .. Out_Buf'Length - 1 loop
-         pragma Loop_Invariant (True);
+         pragma Loop_Invariant
+           (for all J in 0 .. I - 1 => Out_Buf (Out_Buf'First + J) = Digest (1 + J));
          Out_Buf (Out_Buf'First + I) := Digest (1 + I);
       end loop;
    end HKDF_Expand_Label_Context_384;
@@ -160,9 +195,8 @@ package body Sparquic.SHA512 is
    procedure HKDF_Expand_Label_384
      (Secret : SHA384_Digest; Label : String; Out_Buf : out Byte_Array)
    is
-      Empty_Ctx : constant Byte_Array (1 .. 0) := [others => 0];
    begin
-      HKDF_Expand_Label_Context_384 (Secret, Label, Empty_Ctx, Out_Buf);
+      HKDF_Expand_Label_Context_384 (Secret, Label, Empty_HKDF_Context_384, Out_Buf);
    end HKDF_Expand_Label_384;
 
 end Sparquic.SHA512;

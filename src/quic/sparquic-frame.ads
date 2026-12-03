@@ -369,14 +369,19 @@ package Sparquic.Frame is
       Written   : out Natural;
       Status    : out Status_Code)
    with
-     Pre  => Buf'First = 1
+     Global         => null,
+     Pre            => Buf'First = 1
        and then Buf'Length <= Max_Datagram_Size
        and then Challenge'Length = 8,
-     Post =>
-       (if Status = Ok then
-          Offset <= Buf'Last and then Written = 9 and then Buf (Offset) = 16#1A#
-        else
-          Written = 0);
+     Contract_Cases =>
+       (Offset > Buf'Last or else Buf'Last - Offset + 1 < 9 =>
+          Status = Buffer_Too_Small and then Written = 0 and then Buf = Buf'Old,
+        others =>
+          Status = Ok
+          and then Written = 9
+          and then Buf (Offset) = 16#1A#
+          and then (for all I in 0 .. 7 =>
+                      Buf (Offset + 1 + I) = Challenge (Challenge'First + I)));
 
    --  Encode a MAX_DATA frame (0x10 + Max_Data VarInt, RFC 9000 Section 19.9).
    procedure Encode_Max_Data
@@ -386,15 +391,17 @@ package Sparquic.Frame is
       Written  : out Natural;
       Status   : out Status_Code)
    with
-     Pre  => Buf'First = 1 and then Buf'Length <= Max_Datagram_Size,
-     Post =>
-       (if Status = Ok then
-          Offset <= Buf'Last
-          and then Written >= 2
-          and then Written <= Buf'Last - Offset + 1
-          and then Buf (Offset) = 16#10#
-        else
-          Written = 0);
+     Global         => null,
+     Pre            => Buf'First = 1 and then Buf'Length <= Max_Datagram_Size,
+     Contract_Cases =>
+       (Offset > Buf'Last
+          or else Buf'Last - Offset + 1 < 1 + Encoded_Length (Max_Data) =>
+          Status = Buffer_Too_Small and then Written = 0 and then Buf = Buf'Old,
+        others =>
+          Status = Ok
+          and then Written = 1 + Encoded_Length (Max_Data)
+          and then Offset + Written - 1 <= Buf'Last
+          and then Buf (Offset) = 16#10#);
 
    --  Encode a MAX_STREAM_DATA frame (0x11 + Stream_ID + Max_Stream_Data, RFC 9000 19.10).
    procedure Encode_Max_Stream_Data
@@ -405,15 +412,19 @@ package Sparquic.Frame is
       Written         : out Natural;
       Status          : out Status_Code)
    with
-     Pre  => Buf'First = 1 and then Buf'Length <= Max_Datagram_Size,
-     Post =>
-       (if Status = Ok then
-          Offset <= Buf'Last
-          and then Written >= 3
-          and then Written <= Buf'Last - Offset + 1
-          and then Buf (Offset) = 16#11#
-        else
-          Written = 0);
+     Global         => null,
+     Pre            => Buf'First = 1 and then Buf'Length <= Max_Datagram_Size,
+     Contract_Cases =>
+       (Offset > Buf'Last
+          or else Buf'Last - Offset + 1 <
+                  1 + Encoded_Length (Stream_ID) + Encoded_Length (Max_Stream_Data) =>
+          Status = Buffer_Too_Small and then Written = 0 and then Buf = Buf'Old,
+        others =>
+          Status = Ok
+          and then Written =
+                     1 + Encoded_Length (Stream_ID) + Encoded_Length (Max_Stream_Data)
+          and then Offset + Written - 1 <= Buf'Last
+          and then Buf (Offset) = 16#11#);
 
    --  Encode a 9-byte PATH_RESPONSE frame (0x1B + 8-byte opaque data).
    procedure Encode_Path_Response
@@ -423,14 +434,19 @@ package Sparquic.Frame is
       Written   : out Natural;
       Status    : out Status_Code)
    with
-     Pre  => Buf'First = 1
+     Global         => null,
+     Pre            => Buf'First = 1
        and then Buf'Length <= Max_Datagram_Size
        and then Challenge'Length = 8,
-     Post =>
-       (if Status = Ok then
-          Offset <= Buf'Last and then Written = 9 and then Buf (Offset) = 16#1B#
-        else
-          Written = 0);
+     Contract_Cases =>
+       (Offset > Buf'Last or else Buf'Last - Offset + 1 < 9 =>
+          Status = Buffer_Too_Small and then Written = 0 and then Buf = Buf'Old,
+        others =>
+          Status = Ok
+          and then Written = 9
+          and then Buf (Offset) = 16#1B#
+          and then (for all I in 0 .. 7 =>
+                      Buf (Offset + 1 + I) = Challenge (Challenge'First + I)));
 
    --  Encode a RESET_STREAM frame (0x04, RFC 9000 Section 19.4).
    procedure Encode_Reset_Stream
@@ -442,15 +458,23 @@ package Sparquic.Frame is
       Written    : out Natural;
       Status     : out Status_Code)
    with
-     Pre  => Buf'First = 1 and then Buf'Length <= Max_Datagram_Size,
-     Post =>
-       (if Status = Ok then
-          Offset <= Buf'Last
-          and then Written >= 4
-          and then Written <= Buf'Last - Offset + 1
-          and then Buf (Offset) = 16#04#
-        else
-          Written = 0);
+     Global         => null,
+     Pre            => Buf'First = 1 and then Buf'Length <= Max_Datagram_Size,
+     Contract_Cases =>
+       (Offset > Buf'Last
+          or else Buf'Last - Offset + 1 <
+                  1 + Encoded_Length (Stream_ID)
+                    + Encoded_Length (Error_Code)
+                    + Encoded_Length (Final_Size) =>
+          Status = Buffer_Too_Small and then Written = 0 and then Buf = Buf'Old,
+        others =>
+          Status = Ok
+          and then Written =
+                     1 + Encoded_Length (Stream_ID)
+                       + Encoded_Length (Error_Code)
+                       + Encoded_Length (Final_Size)
+          and then Offset + Written - 1 <= Buf'Last
+          and then Buf (Offset) = 16#04#);
 
    --  Encode a STOP_SENDING frame (0x05 + Stream_ID + Error_Code, RFC 9000 Section 19.5).
    procedure Encode_Stop_Sending
@@ -461,15 +485,19 @@ package Sparquic.Frame is
       Written    : out Natural;
       Status     : out Status_Code)
    with
-     Pre  => Buf'First = 1 and then Buf'Length <= Max_Datagram_Size,
-     Post =>
-       (if Status = Ok then
-          Offset <= Buf'Last
-          and then Written >= 3
-          and then Written <= Buf'Last - Offset + 1
-          and then Buf (Offset) = 16#05#
-        else
-          Written = 0);
+     Global         => null,
+     Pre            => Buf'First = 1 and then Buf'Length <= Max_Datagram_Size,
+     Contract_Cases =>
+       (Offset > Buf'Last
+          or else Buf'Last - Offset + 1 <
+                  1 + Encoded_Length (Stream_ID) + Encoded_Length (Error_Code) =>
+          Status = Buffer_Too_Small and then Written = 0 and then Buf = Buf'Old,
+        others =>
+          Status = Ok
+          and then Written =
+                     1 + Encoded_Length (Stream_ID) + Encoded_Length (Error_Code)
+          and then Offset + Written - 1 <= Buf'Last
+          and then Buf (Offset) = 16#05#);
 
    --  Encode an RFC 9221 DATAGRAM frame (0x30 without length, or 0x31 + Length + Data).
    procedure Encode_Datagram
@@ -480,18 +508,26 @@ package Sparquic.Frame is
       Written     : out Natural;
       Status      : out Status_Code)
    with
-     Pre  => Buf'First = 1
+     Global         => null,
+     Pre            => Buf'First = 1
        and then Buf'Length <= Max_Datagram_Size
        and then Payload'Length <= Max_Datagram_Size,
-     Post =>
-       (if Status = Ok then
-          Offset <= Buf'Last
-          and then Written >= 1
-          and then Written <= Buf'Last - Offset + 1
-          and then (Buf (Offset) = Frame_Datagram_No_Len
-                    or else Buf (Offset) = Frame_Datagram_With_Len)
-        else
-          Written = 0);
+     Contract_Cases =>
+       (Offset > Buf'Last
+          or else Buf'Last - Offset + 1 <
+                  1 + (if With_Length
+                       then Encoded_Length (VarInt_Value (Payload'Length))
+                       else 0) + Payload'Length =>
+          Status = Buffer_Too_Small and then Written = 0 and then Buf = Buf'Old,
+        others =>
+          Status = Ok
+          and then Written =
+                     1 + (if With_Length
+                          then Encoded_Length (VarInt_Value (Payload'Length))
+                          else 0) + Payload'Length
+          and then Offset + Written - 1 <= Buf'Last
+          and then Buf (Offset) =
+                     (if With_Length then Frame_Datagram_With_Len else Frame_Datagram_No_Len));
 
    --  Encode a MAX_STREAMS frame (0x12 bidi / 0x13 uni, RFC 9000 Section 19.11).
    procedure Encode_Max_Streams
@@ -502,16 +538,20 @@ package Sparquic.Frame is
       Written     : out Natural;
       Status      : out Status_Code)
    with
-     Pre  => Buf'First = 1
+     Global         => null,
+     Pre            => Buf'First = 1
        and then Buf'Length <= Max_Datagram_Size
        and then Is_Valid_Protocol_Max_Streams (Max_Streams),
-     Post =>
-       (if Status = Ok then
-          Offset <= Buf'Last
-          and then Written >= 2
-          and then Written <= Buf'Last - Offset + 1
-        else
-          Written = 0);
+     Contract_Cases =>
+       (Offset > Buf'Last
+          or else Buf'Last - Offset + 1 < 1 + Encoded_Length (Max_Streams) =>
+          Status = Buffer_Too_Small and then Written = 0 and then Buf = Buf'Old,
+        others =>
+          Status = Ok
+          and then Written = 1 + Encoded_Length (Max_Streams)
+          and then Offset + Written - 1 <= Buf'Last
+          and then Buf (Offset) =
+                     (if Is_Bidi then Frame_Max_Streams_Bidi else Frame_Max_Streams_Uni));
 
    --  Encode a NEW_TOKEN frame (0x07, RFC 9000 Section 19.7).
    procedure Encode_New_Token
@@ -521,18 +561,21 @@ package Sparquic.Frame is
       Written : out Natural;
       Status  : out Status_Code)
    with
-     Pre  => Buf'First = 1
+     Global         => null,
+     Pre            => Buf'First = 1
        and then Buf'Length <= Max_Datagram_Size
        and then Token'Length >= 1
        and then Token'Length <= 256,
-     Post =>
-       (if Status = Ok then
-          Offset <= Buf'Last
-          and then Written >= 3
-          and then Written <= Buf'Last - Offset + 1
-          and then Buf (Offset) = Frame_New_Token
-        else
-          Written = 0);
+     Contract_Cases =>
+       (Offset > Buf'Last
+          or else Buf'Last - Offset + 1 <
+                  1 + Encoded_Length (U64 (Token'Length)) + Token'Length =>
+          Status = Buffer_Too_Small and then Written = 0 and then Buf = Buf'Old,
+        others =>
+          Status = Ok
+          and then Written = 1 + Encoded_Length (U64 (Token'Length)) + Token'Length
+          and then Offset + Written - 1 <= Buf'Last
+          and then Buf (Offset) = Frame_New_Token);
 
    --  Encode a NEW_CONNECTION_ID frame (0x18, RFC 9000 Section 19.15).
    procedure Encode_New_CID
@@ -546,19 +589,25 @@ package Sparquic.Frame is
       Written         : out Natural;
       Status          : out Status_Code)
    with
-     Pre  => Buf'First = 1
+     Global         => null,
+     Pre            => Buf'First = 1
        and then Buf'Length <= Max_Datagram_Size
        and then CID_Len <= Protocol_Max_CID_Length
        and then CID_Bytes'Length >= CID_Len
        and then Retire_Prior_To <= Seq_Num,
-     Post =>
-       (if Status = Ok then
-          Offset <= Buf'Last
-          and then Written >= 20
-          and then Written <= Buf'Last - Offset + 1
-          and then Buf (Offset) = 16#18#
-        else
-          Written = 0);
+     Contract_Cases =>
+       (Offset > Buf'Last
+          or else Buf'Last - Offset + 1 <
+                  1 + Encoded_Length (Seq_Num)
+                    + Encoded_Length (Retire_Prior_To) + 1 + CID_Len + 16 =>
+          Status = Buffer_Too_Small and then Written = 0 and then Buf = Buf'Old,
+        others =>
+          Status = Ok
+          and then Written =
+                     1 + Encoded_Length (Seq_Num)
+                       + Encoded_Length (Retire_Prior_To) + 1 + CID_Len + 16
+          and then Offset + Written - 1 <= Buf'Last
+          and then Buf (Offset) = 16#18#);
 
    --  Encode a transport CONNECTION_CLOSE frame (0x1C + Error_Code + Frame_Type=0 + Reason_Len=0).
    procedure Encode_Connection_Close
@@ -568,15 +617,17 @@ package Sparquic.Frame is
       Written    : out Natural;
       Status     : out Status_Code)
    with
-     Pre  => Buf'First = 1 and then Buf'Length <= Max_Datagram_Size,
-     Post =>
-       (if Status = Ok then
-          Offset <= Buf'Last
-          and then Written >= 4
-          and then Written <= Buf'Last - Offset + 1
-          and then Buf (Offset) = 16#1C#
-        else
-          Written = 0);
+     Global         => null,
+     Pre            => Buf'First = 1 and then Buf'Length <= Max_Datagram_Size,
+     Contract_Cases =>
+       (Offset > Buf'Last
+          or else Buf'Last - Offset + 1 < 3 + Encoded_Length (Error_Code) =>
+          Status = Buffer_Too_Small and then Written = 0 and then Buf = Buf'Old,
+        others =>
+          Status = Ok
+          and then Written = 3 + Encoded_Length (Error_Code)
+          and then Offset + Written - 1 <= Buf'Last
+          and then Buf (Offset) = 16#1C#);
 
    --  Encode an application CONNECTION_CLOSE frame (0x1D + Error_Code + Reason_Len=0, RFC 9000 §19.19).
    procedure Encode_App_Connection_Close
@@ -586,15 +637,17 @@ package Sparquic.Frame is
       Written    : out Natural;
       Status     : out Status_Code)
    with
-     Pre  => Buf'First = 1 and then Buf'Length <= Max_Datagram_Size,
-     Post =>
-       (if Status = Ok then
-          Offset <= Buf'Last
-          and then Written >= 3
-          and then Written <= Buf'Last - Offset + 1
-          and then Buf (Offset) = 16#1D#
-        else
-          Written = 0);
+     Global         => null,
+     Pre            => Buf'First = 1 and then Buf'Length <= Max_Datagram_Size,
+     Contract_Cases =>
+       (Offset > Buf'Last
+          or else Buf'Last - Offset + 1 < 2 + Encoded_Length (Error_Code) =>
+          Status = Buffer_Too_Small and then Written = 0 and then Buf = Buf'Old,
+        others =>
+          Status = Ok
+          and then Written = 2 + Encoded_Length (Error_Code)
+          and then Offset + Written - 1 <= Buf'Last
+          and then Buf (Offset) = 16#1D#);
 
    --  Encode a DATA_BLOCKED frame (0x14 + Max_Data, RFC 9000 Section 19.12).
    procedure Encode_Data_Blocked
@@ -604,15 +657,17 @@ package Sparquic.Frame is
       Written  : out Natural;
       Status   : out Status_Code)
    with
-     Pre  => Buf'First = 1 and then Buf'Length <= Max_Datagram_Size,
-     Post =>
-       (if Status = Ok then
-          Offset <= Buf'Last
-          and then Written >= 2
-          and then Written <= Buf'Last - Offset + 1
-          and then Buf (Offset) = 16#14#
-        else
-          Written = 0);
+     Global         => null,
+     Pre            => Buf'First = 1 and then Buf'Length <= Max_Datagram_Size,
+     Contract_Cases =>
+       (Offset > Buf'Last
+          or else Buf'Last - Offset + 1 < 1 + Encoded_Length (Max_Data) =>
+          Status = Buffer_Too_Small and then Written = 0 and then Buf = Buf'Old,
+        others =>
+          Status = Ok
+          and then Written = 1 + Encoded_Length (Max_Data)
+          and then Offset + Written - 1 <= Buf'Last
+          and then Buf (Offset) = 16#14#);
 
    --  Encode a STREAM_DATA_BLOCKED frame (0x15 + Stream_ID + Max_Stream_Data, RFC 9000 Section 19.13).
    procedure Encode_Stream_Data_Blocked
@@ -623,15 +678,19 @@ package Sparquic.Frame is
       Written         : out Natural;
       Status          : out Status_Code)
    with
-     Pre  => Buf'First = 1 and then Buf'Length <= Max_Datagram_Size,
-     Post =>
-       (if Status = Ok then
-          Offset <= Buf'Last
-          and then Written >= 3
-          and then Written <= Buf'Last - Offset + 1
-          and then Buf (Offset) = 16#15#
-        else
-          Written = 0);
+     Global         => null,
+     Pre            => Buf'First = 1 and then Buf'Length <= Max_Datagram_Size,
+     Contract_Cases =>
+       (Offset > Buf'Last
+          or else Buf'Last - Offset + 1 <
+                  1 + Encoded_Length (Stream_ID) + Encoded_Length (Max_Stream_Data) =>
+          Status = Buffer_Too_Small and then Written = 0 and then Buf = Buf'Old,
+        others =>
+          Status = Ok
+          and then Written =
+                     1 + Encoded_Length (Stream_ID) + Encoded_Length (Max_Stream_Data)
+          and then Offset + Written - 1 <= Buf'Last
+          and then Buf (Offset) = 16#15#);
 
    --  Encode a STREAMS_BLOCKED frame (0x16 bidi / 0x17 uni + Max_Streams, RFC 9000 Section 19.14).
    procedure Encode_Streams_Blocked
@@ -642,16 +701,19 @@ package Sparquic.Frame is
       Written     : out Natural;
       Status      : out Status_Code)
    with
-     Pre  => Buf'First = 1
+     Global         => null,
+     Pre            => Buf'First = 1
        and then Buf'Length <= Max_Datagram_Size
        and then Is_Valid_Protocol_Max_Streams (Max_Streams),
-     Post =>
-       (if Status = Ok then
-          Offset <= Buf'Last
-          and then Written >= 2
-          and then Written <= Buf'Last - Offset + 1
-        else
-          Written = 0);
+     Contract_Cases =>
+       (Offset > Buf'Last
+          or else Buf'Last - Offset + 1 < 1 + Encoded_Length (Max_Streams) =>
+          Status = Buffer_Too_Small and then Written = 0 and then Buf = Buf'Old,
+        others =>
+          Status = Ok
+          and then Written = 1 + Encoded_Length (Max_Streams)
+          and then Offset + Written - 1 <= Buf'Last
+          and then Buf (Offset) = (if Is_Bidi then 16#16# else 16#17#));
 
    --  Decode one QUIC frame with RFC 9000 §19 validation & exact §20 wire error code.
    procedure Decode_Frame_Ex
@@ -663,10 +725,13 @@ package Sparquic.Frame is
       Proto_Error : out U64;
       Status      : out Status_Code)
    with
-     Pre  => Buf'First = 1
+     Global => null,
+     Pre    => Buf'First = 1
        and then Buf'Length <= Max_Datagram_Size
        and then Limit <= Buf'Last,
-     Post =>
+     Post   =>
+       (Status in Ok | Buffer_Too_Small | Invalid_Header)
+       and then
        (if Status = Ok then
           Offset <= Limit
           and then Consumed >= 1
@@ -677,8 +742,28 @@ package Sparquic.Frame is
                       Info.Data_Offset >= Offset
                       and then Info.Data_Offset <= Limit
                       and then Info.Data_Length <= Limit - Info.Data_Offset + 1)
+          and then (if Info.Kind = Ack_Frame then
+                      Info.Ack_Range_Count <= 64
+                      and then Info.First_Ack_Range <= Info.Largest_Ack
+                      and then (for all R in 1 .. Info.Extra_Range_Count =>
+                                  Info.Extra_Ranges (R).Lo <= Info.Extra_Ranges (R).Hi))
+          and then (if Info.Kind in Max_Streams_Bidi_Frame | Max_Streams_Uni_Frame
+                                  | Streams_Blocked_Bidi_Frame | Streams_Blocked_Uni_Frame
+                    then Is_Valid_Protocol_Max_Streams (Info.Frame_Value))
+          and then (if Info.Kind = New_CID_Frame then
+                      Info.CID_Len in 1 .. Protocol_Max_CID_Length
+                      and then Info.Frame_Value <= Info.CID_Seq)
+          and then (if Info.Kind = New_Token_Frame then Info.Data_Length >= 1)
+          and then (if Info.Kind in Crypto_Frame | Stream_Frame then
+                      Info.Stream_Offset <= Max_VarInt - U64 (Info.Data_Length))
+        elsif Status = Invalid_Header then
+          Consumed = 0
+          and then Info = Empty_Frame
+          and then Proto_Error = Err_Frame_Encoding_Error
         else
-          Consumed = 0 and then Info = Empty_Frame)
+          Consumed = 0
+          and then Info = Empty_Frame
+          and then Proto_Error = Err_No_Error)
        and then
          (if Offset <= Limit and then Buf (Offset) = 16#01# then
             Status = Ok and then Consumed = 1 and then Info.Kind = Ping_Frame);
@@ -692,10 +777,13 @@ package Sparquic.Frame is
       Consumed : out Natural;
       Status   : out Status_Code)
    with
-     Pre  => Buf'First = 1
+     Global => null,
+     Pre    => Buf'First = 1
        and then Buf'Length <= Max_Datagram_Size
        and then Limit <= Buf'Last,
-     Post =>
+     Post   =>
+       (Status in Ok | Buffer_Too_Small | Invalid_Header)
+       and then
        (if Status = Ok then
           Offset <= Limit
           and then Consumed >= 1
@@ -713,6 +801,6 @@ package Sparquic.Frame is
 
    --  Platinum Ghost Lemma: Encode_Ping followed by Decode_Frame yields Ping_Frame.
    procedure Lemma_Ping_Roundtrip (Offset : Buffer_Index) with
-     Ghost;
+     Ghost, Global => null;
 
 end Sparquic.Frame;

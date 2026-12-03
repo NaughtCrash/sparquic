@@ -174,7 +174,8 @@ package body Sparquic.QPACK is
    is
       procedure Set (N : String; V : String)
       with
-        Pre => N'Length <= Max_Header_Name_Len and then V'Length <= Max_Header_Val_Len
+        Pre  => N'Length <= Max_Header_Name_Len and then V'Length <= Max_Header_Val_Len,
+        Post => Name_Len = N'Length
       is
       begin
          Copy_Str_To_Name (N, Name, Name_Len);
@@ -286,9 +287,15 @@ package body Sparquic.QPACK is
       end case;
    end Lookup_Static;
 
-   function Prefix_Mask (N_Bits : Prefix_Bits) return Byte is
-     (if N_Bits = 8 then 16#FF#
-      else Byte (Shift_Left (Unsigned_32 (1), N_Bits) - 1));
+   procedure Lemma_Prefixed_Int_Single_Byte
+     (Value      : U64;
+      N_Bits     : Prefix_Bits;
+      Prefix_Tag : Byte)
+   is
+   begin
+      pragma Assert ((Byte (Value) and Prefix_Mask (N_Bits)) = Byte (Value));
+      pragma Assert ((Prefix_Tag and (not Prefix_Mask (N_Bits)) and Prefix_Mask (N_Bits)) = 0);
+   end Lemma_Prefixed_Int_Single_Byte;
 
    procedure Encode_Prefixed_Int
      (Value      : U64;
@@ -400,15 +407,16 @@ package body Sparquic.QPACK is
       Out_Len : out Natural;
       Status  : out Status_Code)
    is
-      Acc   : U32     := 0;
-      Bits  : Natural := 0;
-      W_Len : Natural := 0;
-      B     : Byte;
-      Bit   : U32;
-      First : U32;
-      Cnt   : Natural;
-      Diff  : U32;
-      Idx   : Natural;
+      Acc      : U32     := 0;
+      Bits     : Natural := 0;
+      W_Len    : Natural := 0;
+      Overflow : Boolean := False;
+      B        : Byte;
+      Bit      : U32;
+      First    : U32;
+      Cnt      : Natural;
+      Diff     : U32;
+      Idx      : Natural;
    begin
       Dst     := [others => 0];
       Out_Len := 0;
@@ -438,12 +446,12 @@ package body Sparquic.QPACK is
                      if Idx > 255 then
                         return;
                      end if;
-                     if W_Len >= Dst'Length then
-                        Status := Buffer_Too_Small;
-                        return;
+                     if Overflow or else W_Len >= Dst'Length then
+                        Overflow := True;
+                     else
+                        W_Len := W_Len + 1;
+                        Dst (Dst'First + W_Len - 1) := Sym_Order (Idx);
                      end if;
-                     W_Len := W_Len + 1;
-                     Dst (Dst'First + W_Len - 1) := Sym_Order (Idx);
                      Acc  := 0;
                      Bits := 0;
                   end if;
@@ -466,9 +474,205 @@ package body Sparquic.QPACK is
          end;
       end if;
 
+      if Overflow then
+         Dst     := [others => 0];
+         Out_Len := 0;
+         Status  := Buffer_Too_Small;
+         return;
+      end if;
+
       Out_Len := W_Len;
       Status  := Ok;
    end Decode_Huffman;
+
+   --  Streaming O(1)-space QPACK string validator & RFC 9110 §5.5 field-value checker.
+   --  Verifies QPACK length prefix, full RFC 7541 Huffman bit stream + padding,
+   --  and RFC 9110 field character / leading-trailing OWS rules without allocating
+   --  any scratch buffer, returning exact Decoded_Len up to Max_Field_Section_Size + 1.
+   procedure Validate_QPACK_String
+     (Buf         : Byte_Array;
+      Offset      : Positive;
+      Last        : Positive;
+      N_Bits      : Prefix_Bits;
+      Huff_Bit    : Byte;
+      Decoded_Len : out Natural;
+      Field_Valid : out Boolean;
+      Consumed    : out Natural;
+      Status      : out Status_Code)
+   with
+     Pre  => Offset >= Buf'First
+       and then Last <= Buf'Last
+       and then Offset <= Last
+       and then Last < Positive'Last,
+     Post => (if Status = Ok then
+                Consumed >= 1
+                and then Consumed <= Last - Offset + 1
+                and then Decoded_Len <= Max_Field_Section_Size + 1
+              else
+                Decoded_Len = 0 and then Consumed = 0)
+   is
+      Is_Huff   : constant Boolean := (Buf (Offset) and Huff_Bit) /= 0;
+      SLen_V    : U64;
+      Int_C     : Natural;
+      SLen      : Natural;
+      Data_S    : Positive;
+      St        : Status_Code;
+   begin
+      Decoded_Len := 0;
+      Field_Valid := False;
+      Consumed    := 0;
+      Status      := Invalid_Header;
+
+      Decode_Prefixed_Int (Buf, Offset, Last, N_Bits, SLen_V, Int_C, St);
+      if St /= Ok or else SLen_V > U64 (Last - Offset + 1 - Int_C) then
+         return;
+      end if;
+      SLen := Natural (SLen_V);
+
+      if SLen = 0 then
+         Decoded_Len := 0;
+         Field_Valid := True;
+         Consumed    := Int_C;
+         Status      := Ok;
+         return;
+      end if;
+
+      Data_S := Offset + Int_C;
+      if Is_Huff then
+         declare
+            Acc       : U32     := 0;
+            Bits      : Natural := 0;
+            W_Len     : Natural := 0;
+            First_Sym : Byte    := 0;
+            Last_Sym  : Byte    := 0;
+            Bad_Char  : Boolean := False;
+            B         : Byte;
+            Bit       : U32;
+            First_C   : U32;
+            Cnt       : Natural;
+            Diff      : U32;
+            Idx       : Natural;
+            Sym       : Byte;
+         begin
+            for I in Data_S .. Data_S + SLen - 1 loop
+               pragma Loop_Invariant (W_Len <= Max_Field_Section_Size + 1);
+               pragma Loop_Invariant (Bits <= 30);
+               B := Buf (I);
+               for Bit_Idx in reverse 0 .. 7 loop
+                  pragma Loop_Invariant (W_Len <= Max_Field_Section_Size + 1);
+                  pragma Loop_Invariant (Bits <= 30);
+                  if Bits = 30 then
+                     return;
+                  end if;
+                  Bit  := U32 (Shift_Right (Unsigned_8 (B), Bit_Idx) and 1);
+                  Acc  := (Acc * 2) or Bit;
+                  Bits := Bits + 1;
+                  if Bits >= 5 then
+                     Cnt := Len_Count (Bits);
+                     if Cnt > 0 then
+                        First_C := Len_First_Code (Bits);
+                        if Acc >= First_C and then Acc - First_C < U32 (Cnt) then
+                           Diff := Acc - First_C;
+                           Idx  := Len_Base_Idx (Bits) + Natural (Diff);
+                           if Idx > 255 then
+                              return;
+                           end if;
+                           Sym := Sym_Order (Idx);
+                           if W_Len = 0 then
+                              First_Sym := Sym;
+                           end if;
+                           Last_Sym := Sym;
+                           if Sym /= 16#09# and then (Sym < 16#20# or else Sym = 16#7F#) then
+                              Bad_Char := True;
+                           end if;
+                           if W_Len <= Max_Field_Section_Size then
+                              W_Len := W_Len + 1;
+                           end if;
+                           Acc  := 0;
+                           Bits := 0;
+                        end if;
+                     end if;
+                  end if;
+               end loop;
+            end loop;
+
+            if Bits > 7 then
+               return;
+            end if;
+            if Bits > 0 then
+               declare
+                  Pad_Mask : constant U32 := U32 (Shift_Left (Unsigned_32 (1), Bits) - 1);
+               begin
+                  if Acc /= Pad_Mask then
+                     return;
+                  end if;
+               end;
+            end if;
+
+            Decoded_Len := W_Len;
+            Field_Valid :=
+              (W_Len = 0)
+              or else (not Bad_Char
+                       and then First_Sym /= 16#20#
+                       and then First_Sym /= 16#09#
+                       and then Last_Sym /= 16#20#
+                       and then Last_Sym /= 16#09#);
+            Consumed    := Int_C + SLen;
+            Status      := Ok;
+         end;
+      else
+         declare
+            Bad_Char  : Boolean := False;
+            First_Sym : constant Byte := Buf (Data_S);
+            Last_Sym  : constant Byte := Buf (Data_S + SLen - 1);
+         begin
+            for I in Data_S .. Data_S + SLen - 1 loop
+               if Buf (I) /= 16#09#
+                 and then (Buf (I) < 16#20# or else Buf (I) = 16#7F#)
+               then
+                  Bad_Char := True;
+               end if;
+            end loop;
+            Decoded_Len := Natural'Min (SLen, Max_Field_Section_Size + 1);
+            Field_Valid :=
+              not Bad_Char
+              and then First_Sym /= 16#20#
+              and then First_Sym /= 16#09#
+              and then Last_Sym /= 16#20#
+              and then Last_Sym /= 16#09#;
+            Consumed    := Int_C + SLen;
+            Status      := Ok;
+         end;
+      end if;
+   end Validate_QPACK_String;
+
+   procedure Skip_QPACK_String
+     (Buf      : Byte_Array;
+      Offset   : Positive;
+      Last     : Positive;
+      N_Bits   : Prefix_Bits;
+      Huff_Bit : Byte;
+      Consumed : out Natural;
+      Status   : out Status_Code)
+   with
+     Pre  => Offset >= Buf'First
+       and then Last <= Buf'Last
+       and then Offset <= Last
+       and then Last < Positive'Last,
+     Post => (if Status = Ok then
+                Consumed >= 1 and then Consumed <= Last - Offset + 1
+              else
+                Consumed = 0)
+   is
+      D_Len   : Natural;
+      F_Valid : Boolean;
+   begin
+      Validate_QPACK_String
+        (Buf, Offset, Last, N_Bits, Huff_Bit, D_Len, F_Valid, Consumed, Status);
+      if D_Len > Max_Field_Section_Size + 1 or else (F_Valid and then Status /= Ok) then
+         Status := Invalid_Header;
+      end if;
+   end Skip_QPACK_String;
 
    procedure Decode_String
      (Buf      : Byte_Array;
@@ -610,10 +814,10 @@ package body Sparquic.QPACK is
      (if B in Character'Pos ('A') .. Character'Pos ('Z') then B + 32 else B);
 
    function Authority_Equals_Host
-     (Auth     : Header_Val_Buf;
-      Auth_Len : Header_Val_Len;
-      Host     : Header_Val_Buf;
-      Host_Len : Header_Val_Len) return Boolean
+     (Auth     : Byte_Array;
+      Auth_Len : Natural;
+      Host     : Byte_Array;
+      Host_Len : Natural) return Boolean
    is
      (Auth_Len = Host_Len
       and then (for all I in 1 .. Auth_Len =>
@@ -1155,25 +1359,64 @@ package body Sparquic.QPACK is
       end if;
    end Record_Header;
 
+   function Is_Critical_Summary_Name
+     (Name  : Header_Name_Buf;
+      N_Len : Header_Name_Len) return Boolean
+   is
+     (N_Len > 0
+      and then (Name (1) = Character'Pos (':')
+                or else Bytes_Equal_Str (Name, N_Len, "content-length")
+                or else Bytes_Equal_Str (Name, N_Len, "te")
+                or else Bytes_Equal_Str (Name, N_Len, "host")
+                or else Bytes_Equal_Str (Name, N_Len, "priority")));
+
+   procedure Record_Regular_Name_And_Flag
+     (Res         : in out Request_Header_Summary;
+      Name        : Header_Name_Buf;
+      N_Len       : Header_Name_Len;
+      Field_Valid : Boolean)
+   is
+   begin
+      if N_Len = 0 or else Name (1) = Character'Pos (':') or else not Field_Valid then
+         Res.Semantic_Error := True;
+         return;
+      end if;
+      Res.Saw_Regular := True;
+      for K in 1 .. N_Len loop
+         if not Is_Lower_Token_Char (Name (K)) then
+            Res.Semantic_Error := True;
+            return;
+         end if;
+      end loop;
+      if Bytes_Equal_Str (Name, N_Len, "connection")
+        or else Bytes_Equal_Str (Name, N_Len, "keep-alive")
+        or else Bytes_Equal_Str (Name, N_Len, "proxy-connection")
+        or else Bytes_Equal_Str (Name, N_Len, "transfer-encoding")
+        or else Bytes_Equal_Str (Name, N_Len, "upgrade")
+      then
+         Res.Semantic_Error := True;
+      end if;
+   end Record_Regular_Name_And_Flag;
+
    procedure Decode_Field_Section
      (Buf     : Byte_Array;
       Result  : out Decoded_Headers;
       Status  : out Status_Code)
    is
-      Pos      : Positive;
-      RIC      : U64;
-      Delta_B  : U64;
-      C        : Natural;
-      St       : Status_Code;
-      B        : Byte;
-      Idx_V    : U64;
-      H_Name   : Header_Name_Buf;
-      H_NLen   : Header_Name_Len;
-      H_Val    : Header_Val_Buf;
-      H_VLen   : Header_Val_Len;
-      Val_C    : Natural;
-      Skip_Buf : Byte_Array (1 .. 512);
-      Skip_Len : Natural;
+      Pos           : Positive;
+      RIC           : U64;
+      Delta_B       : U64;
+      C             : Natural;
+      St            : Status_Code;
+      B             : Byte;
+      Idx_V         : U64;
+      H_Name        : Header_Name_Buf := [others => 0];
+      H_NLen        : Header_Name_Len := 0;
+      H_Val         : Header_Val_Buf;
+      H_VLen        : Header_Val_Len;
+      Val_C         : Natural;
+      Section_Bytes : Natural := 0;
+      Too_Large     : Boolean := False;
    begin
       Result := Empty_Decoded_Headers;
       Status := Invalid_Header;
@@ -1203,99 +1446,150 @@ package body Sparquic.QPACK is
       Pos := Pos + C;
 
       while Pos <= Buf'Last loop
-         pragma Loop_Invariant (Pos >= Buf'First and then Pos <= Buf'Last);
+         pragma Loop_Invariant
+           (Pos >= Buf'First
+            and then Pos <= Buf'Last
+            and then Section_Bytes <= Max_Field_Section_Size);
          pragma Loop_Variant (Increases => Pos);
 
          B := Buf (Pos);
          if (B and 16#80#) /= 0 then
             --  Indexed Field Line: 1 T [6-bit index]; T=1 => Static Table
             if (B and 16#40#) = 0 then
+               Result := Empty_Decoded_Headers;
                return;
             end if;
             Decode_Prefixed_Int (Buf, Pos, Buf'Last, 6, Idx_V, C, St);
             if St /= Ok or else Idx_V >= U64 (Static_Table_Size) then
+               Result := Empty_Decoded_Headers;
                return;
             end if;
             Lookup_Static (Static_Index (Idx_V), H_Name, H_NLen, H_Val, H_VLen);
-            Record_Header (Result, H_Name, H_NLen, H_Val, H_VLen);
+            if not Too_Large then
+               if H_NLen + H_VLen + 32 > Max_Field_Section_Size - Section_Bytes
+                 or else Result.Count = Max_Header_Count
+               then
+                  Too_Large := True;
+               else
+                  Section_Bytes := Section_Bytes + H_NLen + H_VLen + 32;
+                  Record_Header (Result, H_Name, H_NLen, H_Val, H_VLen);
+               end if;
+            end if;
             exit when C > Buf'Last - Pos;
             Pos := Pos + C;
 
          elsif (B and 16#C0#) = 16#40# then
             --  Literal Field Line With Name Reference: 0 1 N T [4-bit index]; T=1 => Static
             if (B and 16#10#) = 0 then
+               Result := Empty_Decoded_Headers;
                return;
             end if;
             Decode_Prefixed_Int (Buf, Pos, Buf'Last, 4, Idx_V, C, St);
             if St /= Ok or else Idx_V >= U64 (Static_Table_Size) or else C > Buf'Last - Pos then
+               Result := Empty_Decoded_Headers;
                return;
             end if;
             Copy_Str_To_Name (Static_Name_Of (Static_Index (Idx_V)), H_Name, H_NLen);
             Pos := Pos + C;
-            Decode_String (Buf, Pos, Buf'Last, 7, 16#80#, H_Val, H_VLen, Val_C, St);
-            if St = Buffer_Too_Small then
-               --  Long non-critical header value (e.g., long user-agent/cookie): decode & skip
-               Decode_String (Buf, Pos, Buf'Last, 7, 16#80#, Skip_Buf, Skip_Len, Val_C, St);
-               if St /= Ok then
+            if not Too_Large then
+               Decode_String (Buf, Pos, Buf'Last, 7, 16#80#, H_Val, H_VLen, Val_C, St);
+               if St = Ok then
+                  if H_NLen + H_VLen + 32 > Max_Field_Section_Size - Section_Bytes
+                    or else Result.Count = Max_Header_Count
+                  then
+                     Too_Large := True;
+                  else
+                     Section_Bytes := Section_Bytes + H_NLen + H_VLen + 32;
+                     Record_Header (Result, H_Name, H_NLen, H_Val, H_VLen);
+                  end if;
+               elsif St = Buffer_Too_Small then
+                  Too_Large := True;
+                  Skip_QPACK_String (Buf, Pos, Buf'Last, 7, 16#80#, Val_C, St);
+                  if St /= Ok then
+                     Result := Empty_Decoded_Headers;
+                     return;
+                  end if;
+               else
+                  Result := Empty_Decoded_Headers;
                   return;
                end if;
-               if not Is_Valid_Field_Slice (Skip_Buf, Skip_Len)
-                 or else H_Name (1) = Character'Pos (':')
-                 or else Bytes_Equal_Str (H_Name, H_NLen, "content-length")
-                 or else Bytes_Equal_Str (H_Name, H_NLen, "te")
-                 or else Bytes_Equal_Str (H_Name, H_NLen, "host")
-               then
-                  Result.Semantic_Error := True;
+            else
+               Skip_QPACK_String (Buf, Pos, Buf'Last, 7, 16#80#, Val_C, St);
+               if St /= Ok then
+                  Result := Empty_Decoded_Headers;
+                  return;
                end if;
-               H_Val  := [others => 0];
-               H_VLen := Natural'Min (Skip_Len, Max_Header_Val_Len);
-               for K in 1 .. H_VLen loop
-                  H_Val (K) := Skip_Buf (K);
-               end loop;
-            elsif St /= Ok then
-               return;
             end if;
-            Record_Header (Result, H_Name, H_NLen, H_Val, H_VLen);
             exit when Val_C > Buf'Last - Pos;
             Pos := Pos + Val_C;
 
          elsif (B and 16#E0#) = 16#20# then
             --  Literal Field Line With Literal Name: 0 0 1 N H [3-bit name len]
-            Decode_String (Buf, Pos, Buf'Last, 3, 16#08#, H_Name, H_NLen, C, St);
-            if St /= Ok or else C > Buf'Last - Pos then
-               return;
-            end if;
-            Pos := Pos + C;
-            Decode_String (Buf, Pos, Buf'Last, 7, 16#80#, H_Val, H_VLen, Val_C, St);
-            if St = Buffer_Too_Small then
-               Decode_String (Buf, Pos, Buf'Last, 7, 16#80#, Skip_Buf, Skip_Len, Val_C, St);
-               if St /= Ok then
+            if not Too_Large then
+               Decode_String (Buf, Pos, Buf'Last, 3, 16#08#, H_Name, H_NLen, C, St);
+               if St = Buffer_Too_Small then
+                  Too_Large := True;
+                  Skip_QPACK_String (Buf, Pos, Buf'Last, 3, 16#08#, C, St);
+                  if St /= Ok or else C > Buf'Last - Pos then
+                     Result := Empty_Decoded_Headers;
+                     return;
+                  end if;
+               elsif St /= Ok or else C > Buf'Last - Pos then
+                  Result := Empty_Decoded_Headers;
                   return;
                end if;
-               if not Is_Valid_Field_Slice (Skip_Buf, Skip_Len)
-                 or else H_Name (1) = Character'Pos (':')
-                 or else Bytes_Equal_Str (H_Name, H_NLen, "content-length")
-                 or else Bytes_Equal_Str (H_Name, H_NLen, "te")
-                 or else Bytes_Equal_Str (H_Name, H_NLen, "host")
-               then
-                  Result.Semantic_Error := True;
+            else
+               Skip_QPACK_String (Buf, Pos, Buf'Last, 3, 16#08#, C, St);
+               if St /= Ok or else C > Buf'Last - Pos then
+                  Result := Empty_Decoded_Headers;
+                  return;
                end if;
-               H_Val  := [others => 0];
-               H_VLen := Natural'Min (Skip_Len, Max_Header_Val_Len);
-               for K in 1 .. H_VLen loop
-                  H_Val (K) := Skip_Buf (K);
-               end loop;
-            elsif St /= Ok then
-               return;
             end if;
-            Record_Header (Result, H_Name, H_NLen, H_Val, H_VLen);
+            Pos := Pos + C;
+
+            if not Too_Large then
+               Decode_String (Buf, Pos, Buf'Last, 7, 16#80#, H_Val, H_VLen, Val_C, St);
+               if St = Ok then
+                  if H_NLen + H_VLen + 32 > Max_Field_Section_Size - Section_Bytes
+                    or else Result.Count = Max_Header_Count
+                  then
+                     Too_Large := True;
+                  else
+                     Section_Bytes := Section_Bytes + H_NLen + H_VLen + 32;
+                     Record_Header (Result, H_Name, H_NLen, H_Val, H_VLen);
+                  end if;
+               elsif St = Buffer_Too_Small then
+                  Too_Large := True;
+                  Skip_QPACK_String (Buf, Pos, Buf'Last, 7, 16#80#, Val_C, St);
+                  if St /= Ok then
+                     Result := Empty_Decoded_Headers;
+                     return;
+                  end if;
+               else
+                  Result := Empty_Decoded_Headers;
+                  return;
+               end if;
+            else
+               Skip_QPACK_String (Buf, Pos, Buf'Last, 7, 16#80#, Val_C, St);
+               if St /= Ok then
+                  Result := Empty_Decoded_Headers;
+                  return;
+               end if;
+            end if;
             exit when Val_C > Buf'Last - Pos;
             Pos := Pos + Val_C;
          else
             --  Dynamic post-base representations (0001xxxx / 0000xxxx) unsupported when RIC=0
+            Result := Empty_Decoded_Headers;
             return;
          end if;
       end loop;
+
+      if Too_Large then
+         Result := Empty_Decoded_Headers;
+         Status := Buffer_Too_Small;
+         return;
+      end if;
 
       Status := Ok;
    end Decode_Field_Section;
@@ -1304,8 +1598,8 @@ package body Sparquic.QPACK is
      (Res   : in out Request_Header_Summary;
       Name  : Header_Name_Buf;
       N_Len : Header_Name_Len;
-      Val   : Header_Val_Buf;
-      V_Len : Header_Val_Len)
+      Val   : Summary_Val_Buf;
+      V_Len : Summary_Val_Len)
    is
    begin
       if N_Len = 0 or else not Is_Valid_Field_Slice (Val, V_Len) then
@@ -1474,20 +1768,43 @@ package body Sparquic.QPACK is
       Result  : out Request_Header_Summary;
       Status  : out Status_Code)
    is
-      Pos      : Positive;
-      RIC      : U64;
-      Delta_B  : U64;
-      C        : Natural;
-      St       : Status_Code;
-      B        : Byte;
-      Idx_V    : U64;
-      H_Name   : Header_Name_Buf;
-      H_NLen   : Header_Name_Len;
-      H_Val    : Header_Val_Buf;
-      H_VLen   : Header_Val_Len;
-      Val_C    : Natural;
-      Skip_Buf : Byte_Array (1 .. 512);
-      Skip_Len : Natural;
+      Pos           : Positive;
+      RIC           : U64;
+      Delta_B       : U64;
+      C             : Natural;
+      St            : Status_Code;
+      B             : Byte;
+      Idx_V         : U64;
+      H_Name        : Header_Name_Buf;
+      H_NLen        : Header_Name_Len;
+      Static_Val    : Header_Val_Buf;
+      Static_VLen   : Header_Val_Len;
+      S_Val         : Summary_Val_Buf;
+      S_VLen        : Summary_Val_Len;
+      Val_C         : Natural;
+      Dec_Len       : Natural;
+      F_Valid       : Boolean;
+      Section_Bytes : Natural := 0;
+      Too_Large     : Boolean := False;
+
+      procedure Add_Field_Cost (N_Len : Natural; V_Len : Natural)
+      with
+        Pre  => Section_Bytes <= Max_Field_Section_Size
+          and then N_Len <= Max_Field_Section_Size + 1
+          and then V_Len <= Max_Field_Section_Size + 1,
+        Post => Section_Bytes <= Max_Field_Section_Size
+      is
+      begin
+         if N_Len > Max_Field_Section_Size
+           or else V_Len > Max_Field_Section_Size - N_Len
+           or else 32 > Max_Field_Section_Size - (N_Len + V_Len)
+           or else N_Len + V_Len + 32 > Max_Field_Section_Size - Section_Bytes
+         then
+            Too_Large := True;
+         else
+            Section_Bytes := Section_Bytes + N_Len + V_Len + 32;
+         end if;
+      end Add_Field_Cost;
    begin
       Result := (others => <>);
       Status := Invalid_Header;
@@ -1514,13 +1831,17 @@ package body Sparquic.QPACK is
       Pos := Pos + C;
 
       while Pos <= Buf'Last loop
-         pragma Loop_Invariant (Pos >= Buf'First and then Pos <= Buf'Last);
+         pragma Loop_Invariant
+           (Pos >= Buf'First
+            and then Pos <= Buf'Last
+            and then Section_Bytes <= Max_Field_Section_Size);
          pragma Loop_Variant (Increases => Pos);
 
          B := Buf (Pos);
          --  Ultra-fast inline path for common single-byte indexed pseudo-headers:
          --  0xD1 = :method GET (17), 0xD7 = :scheme https (23), 0xD6 = :scheme http (22), 0xC1 = :path / (1)
          if B = 16#D1# then
+            Add_Field_Cost (7, 3);
             if Result.Saw_Regular or else Result.Has_Method then
                Result.Semantic_Error := True;
             else
@@ -1533,6 +1854,7 @@ package body Sparquic.QPACK is
             exit when Pos = Buf'Last;
             Pos := Pos + 1;
          elsif B = 16#D7# or else B = 16#D6# then
+            Add_Field_Cost (7, (if B = 16#D7# then 5 else 4));
             if Result.Saw_Regular or else Result.Has_Scheme then
                Result.Semantic_Error := True;
             else
@@ -1542,6 +1864,7 @@ package body Sparquic.QPACK is
             exit when Pos = Buf'Last;
             Pos := Pos + 1;
          elsif B = 16#C1# then
+            Add_Field_Cost (5, 1);
             if Result.Saw_Regular or else Result.Has_Path then
                Result.Semantic_Error := True;
             else
@@ -1554,37 +1877,57 @@ package body Sparquic.QPACK is
          elsif (B = 16#50# or else B = 16#70#) and then Pos < Buf'Last then
             --  Literal with static name ref 0 (:authority)
             Pos := Pos + 1;
-            Decode_String (Buf, Pos, Buf'Last, 7, 16#80#, H_Val, H_VLen, Val_C, St);
-            if St /= Ok then
-               return;
-            end if;
-            if Result.Saw_Regular
-              or else Result.Has_Authority
-              or else H_VLen = 0
-              or else not Is_Valid_Authority_Value (H_Val, H_VLen)
-            then
-               Result.Semantic_Error := True;
+            Decode_String (Buf, Pos, Buf'Last, 7, 16#80#, S_Val, S_VLen, Val_C, St);
+            if St = Ok then
+               Add_Field_Cost (10, S_VLen);
+               if Result.Saw_Regular
+                 or else Result.Has_Authority
+                 or else S_VLen = 0
+                 or else not Is_Valid_Field_Slice (S_Val, S_VLen)
+                 or else not Is_Valid_Authority_Value (S_Val, S_VLen)
+               then
+                  Result.Semantic_Error := True;
+               else
+                  Result.Has_Authority := True;
+                  Result.Authority     := S_Val;
+                  Result.Authority_Len := S_VLen;
+               end if;
+            elsif St = Buffer_Too_Small then
+               Too_Large := True;
+               Skip_QPACK_String (Buf, Pos, Buf'Last, 7, 16#80#, Val_C, St);
+               if St /= Ok then
+                  return;
+               end if;
             else
-               Result.Has_Authority := True;
-               Result.Authority     := H_Val;
-               Result.Authority_Len := H_VLen;
+               return;
             end if;
             exit when Val_C > Buf'Last - Pos;
             Pos := Pos + Val_C;
          elsif (B = 16#51# or else B = 16#71#) and then Pos < Buf'Last then
             --  Literal with static name ref 1 (:path)
             Pos := Pos + 1;
-            Decode_String (Buf, Pos, Buf'Last, 7, 16#80#, Result.Path, H_VLen, Val_C, St);
-            if St /= Ok then
-               return;
-            end if;
-            if Result.Saw_Regular or else Result.Has_Path or else H_VLen = 0
-              or else not Is_Valid_Field_Slice (Result.Path, H_VLen)
-            then
-               Result.Semantic_Error := True;
+            Decode_String (Buf, Pos, Buf'Last, 7, 16#80#, S_Val, S_VLen, Val_C, St);
+            if St = Ok then
+               Add_Field_Cost (5, S_VLen);
+               if Result.Saw_Regular
+                 or else Result.Has_Path
+                 or else S_VLen = 0
+                 or else not Is_Valid_Field_Slice (S_Val, S_VLen)
+               then
+                  Result.Semantic_Error := True;
+               else
+                  Result.Has_Path := True;
+                  Result.Path     := S_Val;
+                  Result.Path_Len := S_VLen;
+               end if;
+            elsif St = Buffer_Too_Small then
+               Too_Large := True;
+               Skip_QPACK_String (Buf, Pos, Buf'Last, 7, 16#80#, Val_C, St);
+               if St /= Ok then
+                  return;
+               end if;
             else
-               Result.Has_Path := True;
-               Result.Path_Len := H_VLen;
+               return;
             end if;
             exit when Val_C > Buf'Last - Pos;
             Pos := Pos + Val_C;
@@ -1596,8 +1939,14 @@ package body Sparquic.QPACK is
             if St /= Ok or else Idx_V >= U64 (Static_Table_Size) then
                return;
             end if;
-            Lookup_Static (Static_Index (Idx_V), H_Name, H_NLen, H_Val, H_VLen);
-            Record_Summary_Header (Result, H_Name, H_NLen, H_Val, H_VLen);
+            Lookup_Static (Static_Index (Idx_V), H_Name, H_NLen, Static_Val, Static_VLen);
+            Add_Field_Cost (H_NLen, Static_VLen);
+            S_Val  := [others => 0];
+            S_VLen := Natural'Min (Static_VLen, Max_Summary_Val_Len);
+            for K in 1 .. S_VLen loop
+               S_Val (K) := Static_Val (K);
+            end loop;
+            Record_Summary_Header (Result, H_Name, H_NLen, S_Val, S_VLen);
             exit when C > Buf'Last - Pos;
             Pos := Pos + C;
          elsif (B and 16#C0#) = 16#40# then
@@ -1610,64 +1959,86 @@ package body Sparquic.QPACK is
             end if;
             Copy_Str_To_Name (Static_Name_Of (Static_Index (Idx_V)), H_Name, H_NLen);
             Pos := Pos + C;
-            Decode_String (Buf, Pos, Buf'Last, 7, 16#80#, H_Val, H_VLen, Val_C, St);
-            if St = Buffer_Too_Small then
-               Decode_String (Buf, Pos, Buf'Last, 7, 16#80#, Skip_Buf, Skip_Len, Val_C, St);
+            if Is_Critical_Summary_Name (H_Name, H_NLen) then
+               Decode_String (Buf, Pos, Buf'Last, 7, 16#80#, S_Val, S_VLen, Val_C, St);
+               if St = Ok then
+                  Add_Field_Cost (H_NLen, S_VLen);
+                  Record_Summary_Header (Result, H_Name, H_NLen, S_Val, S_VLen);
+               elsif St = Buffer_Too_Small then
+                  Too_Large := True;
+                  Skip_QPACK_String (Buf, Pos, Buf'Last, 7, 16#80#, Val_C, St);
+                  if St /= Ok then
+                     return;
+                  end if;
+               else
+                  return;
+               end if;
+            else
+               --  Regular header (e.g., 513B-16KiB session cookie, authorization, user-agent):
+               --  validate full QPACK/Huffman stream & RFC 9110 syntax in O(1) space.
+               Validate_QPACK_String
+                 (Buf, Pos, Buf'Last, 7, 16#80#, Dec_Len, F_Valid, Val_C, St);
                if St /= Ok then
                   return;
                end if;
-               if not Is_Valid_Field_Slice (Skip_Buf, Skip_Len)
-                 or else H_Name (1) = Character'Pos (':')
-                 or else Bytes_Equal_Str (H_Name, H_NLen, "content-length")
-                 or else Bytes_Equal_Str (H_Name, H_NLen, "te")
-                 or else Bytes_Equal_Str (H_Name, H_NLen, "host")
-               then
-                  Result.Semantic_Error := True;
-               end if;
-               H_VLen := Natural'Min (Skip_Len, Max_Header_Val_Len);
-               for K in 1 .. H_VLen loop
-                  H_Val (K) := Skip_Buf (K);
-               end loop;
-            elsif St /= Ok then
-               return;
+               Add_Field_Cost (H_NLen, Dec_Len);
+               Record_Regular_Name_And_Flag (Result, H_Name, H_NLen, F_Valid);
             end if;
-            Record_Summary_Header (Result, H_Name, H_NLen, H_Val, H_VLen);
             exit when Val_C > Buf'Last - Pos;
             Pos := Pos + Val_C;
          elsif (B and 16#E0#) = 16#20# then
             Decode_String (Buf, Pos, Buf'Last, 3, 16#08#, H_Name, H_NLen, C, St);
-            if St /= Ok or else C > Buf'Last - Pos then
-               return;
-            end if;
-            Pos := Pos + C;
-            Decode_String (Buf, Pos, Buf'Last, 7, 16#80#, H_Val, H_VLen, Val_C, St);
             if St = Buffer_Too_Small then
-               Decode_String (Buf, Pos, Buf'Last, 7, 16#80#, Skip_Buf, Skip_Len, Val_C, St);
+               Too_Large := True;
+               Skip_QPACK_String (Buf, Pos, Buf'Last, 3, 16#08#, C, St);
+               if St /= Ok or else C > Buf'Last - Pos then
+                  return;
+               end if;
+               Pos := Pos + C;
+               Skip_QPACK_String (Buf, Pos, Buf'Last, 7, 16#80#, Val_C, St);
                if St /= Ok then
                   return;
                end if;
-               if not Is_Valid_Field_Slice (Skip_Buf, Skip_Len)
-                 or else H_Name (1) = Character'Pos (':')
-                 or else Bytes_Equal_Str (H_Name, H_NLen, "content-length")
-                 or else Bytes_Equal_Str (H_Name, H_NLen, "te")
-                 or else Bytes_Equal_Str (H_Name, H_NLen, "host")
-               then
-                  Result.Semantic_Error := True;
-               end if;
-               H_VLen := Natural'Min (Skip_Len, Max_Header_Val_Len);
-               for K in 1 .. H_VLen loop
-                  H_Val (K) := Skip_Buf (K);
-               end loop;
-            elsif St /= Ok then
+            elsif St /= Ok or else C > Buf'Last - Pos then
                return;
+            else
+               Pos := Pos + C;
+               if Is_Critical_Summary_Name (H_Name, H_NLen) then
+                  Decode_String (Buf, Pos, Buf'Last, 7, 16#80#, S_Val, S_VLen, Val_C, St);
+                  if St = Ok then
+                     Add_Field_Cost (H_NLen, S_VLen);
+                     Record_Summary_Header (Result, H_Name, H_NLen, S_Val, S_VLen);
+                  elsif St = Buffer_Too_Small then
+                     Too_Large := True;
+                     Skip_QPACK_String (Buf, Pos, Buf'Last, 7, 16#80#, Val_C, St);
+                     if St /= Ok then
+                        return;
+                     end if;
+                  else
+                     return;
+                  end if;
+               else
+                  Validate_QPACK_String
+                    (Buf, Pos, Buf'Last, 7, 16#80#, Dec_Len, F_Valid, Val_C, St);
+                  if St /= Ok then
+                     return;
+                  end if;
+                  Add_Field_Cost (H_NLen, Dec_Len);
+                  Record_Regular_Name_And_Flag (Result, H_Name, H_NLen, F_Valid);
+               end if;
             end if;
-            Record_Summary_Header (Result, H_Name, H_NLen, H_Val, H_VLen);
             exit when Val_C > Buf'Last - Pos;
             Pos := Pos + Val_C;
          else
             return;
          end if;
       end loop;
+
+      if Too_Large then
+         Result := (others => <>);
+         Status := Buffer_Too_Small;
+         return;
+      end if;
 
       Status := Ok;
    end Decode_Request_Field_Section;

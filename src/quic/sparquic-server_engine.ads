@@ -74,13 +74,16 @@ package Sparquic.Server_Engine is
    subtype WWW_Chunk_Buffer is Byte_Array (1 .. 65_536);
 
    Max_H3_Frag_Slots : constant := 64;
+   Max_H3_Frag_Bytes : constant := 18_432;
    subtype H3_Frag_Slot_Id  is Natural  range 0 .. Max_H3_Frag_Slots;
    subtype H3_Frag_Slot_Idx is Positive range 1 .. Max_H3_Frag_Slots;
+   subtype H3_Frag_Length   is Natural  range 0 .. Max_H3_Frag_Bytes;
+   subtype H3_Frag_Buffer   is Byte_Array (1 .. Max_H3_Frag_Bytes);
 
    type H3_Frag_Entry is record
       Used : Boolean;
-      Data : Datagram_Buffer;
-      Len  : Datagram_Length;
+      Data : H3_Frag_Buffer;
+      Len  : H3_Frag_Length;
    end record;
 
    Empty_H3_Frag_Entry : constant H3_Frag_Entry :=
@@ -130,7 +133,15 @@ package Sparquic.Server_Engine is
       Count : Worker_Index)
    with
      Post => Is_Valid_Shard (S)
-       and then S.Table.High_Water = 0;
+       and then S.Table.High_Water = 0
+       and then S.Table.Active_Count = 0
+       and then S.Shard_ID = ID
+       and then S.Shard_Count = Count
+       and then not S.Reject_New_Conns
+       and then S.Metrics = Zero_Metrics
+       and then Active_HS_Count (S.HS) = 0
+       and then S.Dirty_Count = 0
+       and then S.Pending_TX = 0;
 
    --  Deterministic O(1) shard router for Incoming UDP datagrams:
    --  * Handshake & 1-RTT Short Header packets carry server Local_CID -> low 2 bits of byte 1.
@@ -141,7 +152,16 @@ package Sparquic.Server_Engine is
       Num_Workers : Worker_Index) return Worker_Index
    with
      Global => null,
-     Post   => Route_Packet_Shard'Result <= Num_Workers;
+     Post   => Route_Packet_Shard'Result <= Num_Workers
+       and then (if Num_Workers = 1 or else Wire.Length < 10 then
+                   Route_Packet_Shard'Result = 1)
+       --  Routing stability: every 1-RTT short-header packet is routed solely by the
+       --  first byte of its server-issued DCID, independent of the sender address.
+       and then (if Num_Workers > 1
+                   and then Wire.Length >= 10
+                   and then (Wire.Data (1) and 16#80#) = 0
+                 then Route_Packet_Shard'Result =
+                        Worker_Index (1 + (Natural (Wire.Data (2)) mod Num_Workers)));
 
    --  Returns Has_Tag = True when Wire is a Handshake or 1-RTT packet carrying server Local_CID.
    --  Untagged Initial / 0-RTT packets on kernel SO_REUSEPORT sockets stay on the receiving worker.
@@ -152,7 +172,14 @@ package Sparquic.Server_Engine is
       Has_Tag     : out Boolean)
    with
      Global => null,
-     Post   => Target <= Num_Workers;
+     Post   => Target <= Num_Workers
+       and then (if not Has_Tag then Target = 1)
+       and then (if Num_Workers = 1 or else Wire.Length < 10 then not Has_Tag)
+       and then (if Num_Workers > 1
+                   and then Wire.Length >= 10
+                   and then (Wire.Data (1) and 16#80#) = 0
+                 then Has_Tag
+                   and then Target = Worker_Index (1 + (Natural (Wire.Data (2)) mod Num_Workers)));
 
    procedure Handle_Datagram
      (S         : in out Shard_State;
@@ -214,7 +241,9 @@ package Sparquic.Server_Engine is
    with
      Global => (In_Out => Network),
      Pre    => Is_Valid_Shard (S),
-     Post   => Is_Valid_Shard (S);
+     Post   => Is_Valid_Shard (S)
+       --  After shutdown begins, the shard rejects every new connection.
+       and then S.Reject_New_Conns;
 
    procedure Close_Shard
      (S     : in out Shard_State;
@@ -225,13 +254,15 @@ package Sparquic.Server_Engine is
      Post   => Is_Valid_Shard (S);
 
    --  Load or hot-reload external TLS certs, keys (Ed25519/P-256/RSA-PSS), OCSP, mTLS CA & SNI.
-   --  Preserves existing TLS_Cfg unchanged when Ok = False (fail-closed policy).
+   --  Atomic fail-closed policy: when Ok = False the existing TLS_Cfg is preserved unchanged
+   --  (no partially loaded certificate, key, OCSP, CA, or SNI entry is ever installed).
    procedure Reload_TLS_Certs
      (TLS_Cfg : in out Server_TLS_Config;
       Ok      : out Boolean)
    with
      Global => (In_Out => Network),
      Pre    => TLS_Cfg.Cert_Len in 1 .. App_Max_Cert_Size,
-     Post   => TLS_Cfg.Cert_Len in 1 .. App_Max_Cert_Size;
+     Post   => TLS_Cfg.Cert_Len in 1 .. App_Max_Cert_Size
+       and then (if not Ok then TLS_Cfg = TLS_Cfg'Old);
 
 end Sparquic.Server_Engine;

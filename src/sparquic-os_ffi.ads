@@ -6,6 +6,26 @@ with Sparquic.App_Config; use Sparquic.App_Config;
 --  Minimal, 1-to-1 OS & C syscall boundary wrapper.
 --  All protocol, CLI, configuration, ECN, and timeout state machines live
 --  above this layer in 100% SPARK_Mode (On) packages (Sparquic.Transport, etc.).
+--
+--  TRUSTED NATIVE BOUNDARY & ENVIRONMENTAL ASSUMPTIONS:
+--  The body of Sparquic.OS_FFI has SPARK_Mode (Off) and wraps POSIX/WinSock2 C
+--  primitives in src/c/quic_socket.c plus Ada.Command_Line / Ada.Text_IO.
+--  Postconditions declared here are trusted boundary assumptions on the native
+--  implementation, subject to the following explicit OS/hardware assumptions:
+--    1. Monotonic clock (FFI_Monotonic_Ms): backed by CLOCK_MONOTONIC / mach /
+--       QueryPerformanceCounter; monotonic progress is an OS assumption, not
+--       enforced across independent calls via Network state.
+--    2. Kernel CSPRNG (FFI_Random_Bytes): backed by getentropy / BCryptGenRandom /
+--       /dev/urandom. Status = Ok indicates OS completion of Buf'Length bytes;
+--       entropy quality and unpredictability are cryptographic OS assumptions,
+--       and valid random output is NOT assumed to be non-zero or collision-free.
+--    3. Network delivery & scheduling: FFI_Send_* Status = Ok indicates kernel
+--       socket acceptance (not peer receipt); FFI_Park_Worker / FFI_Wait_Readable
+--       wakeup latency depends on OS scheduler fairness.
+--    4. Virtual memory (.bss & madvise): FFI_Map_Zero_BSS relies on OS kernel
+--       zero-fill-on-demand (ZFOD) for static .bss allocations; FFI_Reclaim_Tail_Pages
+--       relies on MADV_FREE/MADV_DONTNEED/MEM_RESET preserving valid zero-initialized
+--       virtual mappings for subsequent writes.
 package Sparquic.OS_FFI with
   Abstract_State =>
     (Network with Synchronous, External =>
@@ -57,6 +77,14 @@ is
    subtype Cfg_Line_Len_Type is Natural range 0 .. Max_Cfg_Line_Len;
    subtype Cfg_Line_Buffer   is String (1 .. Max_Cfg_Line_Len);
 
+   --  Pure ghost model of immutable OS process command-line arguments (argv).
+   type Ghost_CLI_Arg is record
+      Buf       : CLI_Arg_Buffer   := [others => ' '];
+      Len       : CLI_Arg_Len_Type := 0;
+      Truncated : Boolean          := False;
+   end record
+   with Ghost;
+
    procedure FFI_Bind
      (Is_V6      : Boolean;
       Addr16     : Addr16_Bytes;
@@ -64,7 +92,8 @@ is
       Reuse_Port : Boolean;
       Status     : out Status_Code)
    with
-     Global => (In_Out => Network);
+     Global => (In_Out => Network),
+     Post   => Status in Ok | IO_Error;
 
    function FFI_Has_Reuseport_LB return Boolean with
      Global => null;
@@ -77,7 +106,8 @@ is
       Status      : out Status_Code)
    with
      Global => (In_Out => Network),
-     Pre    => Num_Workers <= 4;
+     Pre    => Num_Workers <= 4,
+     Post   => Status in Ok | IO_Error;
 
    procedure FFI_Activate_Worker (Worker_ID : Positive) with
      Global => (In_Out => Network),
@@ -107,7 +137,8 @@ is
       Status  : out Status_Code)
    with
      Global => (In_Out => Network),
-     Pre    => Len <= Max_Datagram_Size;
+     Pre    => Len <= Max_Datagram_Size,
+     Post   => Status in Ok | Closed | IO_Error;
 
    procedure FFI_Send_Batch_ECN
      (Items  : TX_Batch_Array;
@@ -115,7 +146,9 @@ is
       Status : out Status_Code)
    with
      Global => (In_Out => Network),
-     Pre    => (for all I in 1 .. Count => Items (I).Pkt.Length > 0);
+     Pre    => (for all I in 1 .. Count => Items (I).Pkt.Length > 0),
+     Post   => (if Count = 0 then Status = Ok
+                else Status in Ok | Closed | IO_Error);
 
    procedure FFI_Recv_Batch_ECN
      (Items  : in out RX_Batch_Array;
@@ -123,8 +156,10 @@ is
       Status : out Status_Code)
    with
      Global => (In_Out => Network),
-     Post   => (if Status = Ok then
-                  (for all I in 1 .. Count => Items (I).Pkt.Length > 0));
+     Post   => Status in Ok | Closed
+       and then (if Status = Ok then
+                   (for all I in 1 .. Count => Items (I).Pkt.Length > 0)
+                 else Count = 0);
 
    procedure FFI_Recv_ECN
      (Is_V6      : out Boolean;
@@ -137,25 +172,39 @@ is
       Status     : out Status_Code)
    with
      Global => (In_Out => Network),
-     Post   => (if Got_Packet and then Status = Ok then Out_Len > 0
-                else Out_Len = 0);
+     Post   => Status in Ok | Closed
+       and then (if Got_Packet then
+                   Status = Ok and then Out_Len > 0
+                 else
+                   Out_Len = 0
+                   and then not Is_V6
+                   and then Port = 0
+                   and then Raw_ECN = 0
+                   and then (for all I in Addr16'Range => Addr16 (I) = 0)
+                   and then (for all I in Data'Range => Data (I) = 0));
 
    procedure FFI_Wait_Readable
      (Timeout_Ms : Natural;
       Readable   : out Boolean;
       Status     : out Status_Code)
    with
-     Global => (In_Out => Network);
+     Global => (In_Out => Network),
+     Post   => Status in Ok | Timeout | Closed
+       and then (Readable = (Status = Ok));
 
    procedure FFI_Close with
      Global => (In_Out => Network);
 
+   --  OS CSPRNG byte fill. Status = Ok does NOT imply non-zero or unique bytes.
    procedure FFI_Random_Bytes
      (Buf    : out Byte_Array;
       Status : out Status_Code)
    with
      Global => (In_Out => Network),
-     Pre    => Buf'Length > 0 and then Buf'Length <= 256;
+     Pre    => Buf'Length > 0 and then Buf'Length <= 256,
+     Post   => Status in Ok | IO_Error
+       and then (if Status /= Ok then
+                   (for all I in Buf'Range => Buf (I) = 0));
 
    procedure FFI_Monotonic_Ms (Now_Ms : out U64) with
      Global => (In_Out => Network);
@@ -181,8 +230,26 @@ is
    function FFI_Arg_Count return Natural with
      Global => null;
 
+   function Spec_CLI_Arg (Idx : Positive) return Ghost_CLI_Arg with
+     Ghost,
+     Global => null,
+     Post   => (if Idx > FFI_Arg_Count then
+                  Spec_CLI_Arg'Result.Len = 0
+                  and then not Spec_CLI_Arg'Result.Truncated
+                  and then (for all K in CLI_Arg_Buffer'Range =>
+                              Spec_CLI_Arg'Result.Buf (K) = ' ')
+                elsif Spec_CLI_Arg'Result.Truncated then
+                  Spec_CLI_Arg'Result.Len = Max_CLI_Arg_Len
+                else
+                  (for all K in Spec_CLI_Arg'Result.Len + 1 .. Max_CLI_Arg_Len =>
+                     Spec_CLI_Arg'Result.Buf (K) = ' '));
+
    function FFI_Arg_Is_Nonempty (Idx : Positive) return Boolean with
-     Global => null;
+     Global => null,
+     Post   => FFI_Arg_Is_Nonempty'Result =
+       (Idx <= FFI_Arg_Count
+        and then not Spec_CLI_Arg (Idx).Truncated
+        and then Spec_CLI_Arg (Idx).Len in 1 .. Max_CLI_Arg_Len);
 
    procedure FFI_Get_Arg
      (Idx       : Positive;
@@ -190,8 +257,14 @@ is
       Len       : out CLI_Arg_Len_Type;
       Truncated : out Boolean)
    with
-     Global => null,
-     Always_Terminates;
+     Global  => null,
+     Depends => ((Buf, Len, Truncated) => Idx),
+     Always_Terminates,
+     Post    => Buf = Spec_CLI_Arg (Idx).Buf
+       and then Len = Spec_CLI_Arg (Idx).Len
+       and then Truncated = Spec_CLI_Arg (Idx).Truncated
+       and then (if Idx > FFI_Arg_Count then Len = 0 and then not Truncated)
+       and then (if Truncated then Len = Max_CLI_Arg_Len);
 
    procedure FFI_Open_Config_File
      (Path   : String;
@@ -205,7 +278,9 @@ is
       EOF      : out Boolean;
       Overflow : out Boolean)
    with
-     Global => (In_Out => Network);
+     Global => (In_Out => Network),
+     Post   => (if EOF then Len = 0 and then not Overflow
+                elsif Overflow then Len <= Max_Cfg_Line_Len);
 
    procedure FFI_Close_Config_File with
      Global => (In_Out => Network);
@@ -218,7 +293,9 @@ is
    with
      Global => (In_Out => Network),
      Pre    => Buf'First = 1 and then Buf'Length <= App_Max_Cert_Size,
-     Post   => (if Loaded then Length in 1 .. Buf'Length else Length = 0);
+     Post   => (if Loaded then Length in 1 .. Buf'Length
+                else Length = 0
+                     and then (for all I in Buf'Range => Buf (I) = 0));
 
    procedure FFI_Load_Key_Path
      (Path   : String;
@@ -226,7 +303,9 @@ is
       Loaded : out Boolean)
    with
      Global => (In_Out => Network),
-     Pre    => Seed'First = 1 and then Seed'Length = 32;
+     Pre    => Seed'First = 1 and then Seed'Length = 32,
+     Post   => (if not Loaded then
+                  (for all I in Seed'Range => Seed (I) = 0));
 
    procedure FFI_Load_Any_Key_Path
      (Path     : String;
@@ -240,7 +319,10 @@ is
      Pre    => Seed'First = 1 and then Seed'Length = 32
        and then RSA_DER'First = 1 and then RSA_DER'Length = 2600,
      Post   => (if Loaded then Key_Kind in 1 .. 3 and then RSA_Len <= 2600
-                else Key_Kind = 0 and then RSA_Len = 0);
+                else Key_Kind = 0
+                     and then RSA_Len = 0
+                     and then (for all I in Seed'Range => Seed (I) = 0)
+                     and then (for all I in RSA_DER'Range => RSA_DER (I) = 0));
 
    procedure FFI_Load_Raw_Path
      (Path   : String;
@@ -250,7 +332,9 @@ is
    with
      Global => (In_Out => Network),
      Pre    => Buf'First = 1 and then Buf'Length <= 4096,
-     Post   => (if Loaded then Length in 1 .. Buf'Length else Length = 0);
+     Post   => (if Loaded then Length in 1 .. Buf'Length
+                else Length = 0
+                     and then (for all I in Buf'Range => Buf (I) = 0));
 
    procedure FFI_Read_WWW_Path
      (Root_Path   : String;
@@ -268,7 +352,10 @@ is
        and then Path_Len <= 256
        and then Buf'First = 1
        and then Buf'Length in 1 .. 65_536,
-     Post   => (if Found then Bytes_Read <= Buf'Length else Bytes_Read = 0);
+     Post   => (if Found then Bytes_Read <= Buf'Length
+                else Bytes_Read = 0
+                     and then Total_Size = 0
+                     and then (for all I in Buf'Range => Buf (I) = 0));
 
    --  OS virtual-memory demand-zero (.bss) & madvise page-reclaim primitives.
    generic

@@ -232,4 +232,131 @@ package body Sparquic.Packet is
            Pkt.Data (Off + I) = Payload (Payload'First + I));
    end Lemma_Encode_Verify_Roundtrip;
 
+   procedure Lemma_RFC_Checksum_Vectors is
+      procedure Unfold_Words (P : Byte_Array) with
+        Ghost,
+        Pre  => P'First = 1 and then P'Length in 8 .. 13,
+        Post => Spec_Words_Sum (P, P'Length / 2) =
+          U32 (Decode_U16_BE (P (1), P (2)))
+          + U32 (Decode_U16_BE (P (3), P (4)))
+          + U32 (Decode_U16_BE (P (5), P (6)))
+          + (if P'Length >= 10 then U32 (Decode_U16_BE (P (9), P (10))) else 0)
+          + (if P'Length >= 12 then U32 (Decode_U16_BE (P (11), P (12))) else 0)
+      is
+      begin
+         pragma Assert (Spec_Words_Sum (P, 0) = 0);
+         pragma Assert (Spec_Words_Sum (P, 1) = U32 (Decode_U16_BE (P (1), P (2))));
+         pragma Assert
+           (Spec_Words_Sum (P, 2) =
+              Spec_Words_Sum (P, 1) + U32 (Decode_U16_BE (P (3), P (4))));
+         pragma Assert
+           (Spec_Words_Sum (P, 3) =
+              Spec_Words_Sum (P, 2) + U32 (Decode_U16_BE (P (5), P (6))));
+         pragma Assert (Spec_Words_Sum (P, 4) = Spec_Words_Sum (P, 3));
+         if P'Length >= 10 then
+            pragma Assert
+              (Spec_Words_Sum (P, 5) =
+                 Spec_Words_Sum (P, 4) + U32 (Decode_U16_BE (P (9), P (10))));
+         end if;
+         if P'Length >= 12 then
+            pragma Assert
+              (Spec_Words_Sum (P, 6) =
+                 Spec_Words_Sum (P, 5) + U32 (Decode_U16_BE (P (11), P (12))));
+         end if;
+      end Unfold_Words;
+
+      V4_A   : constant IP_Address := (Family => IPv4, V4 => [192, 0, 2, 1]);
+      V4_B   : constant IP_Address := (Family => IPv4, V4 => [192, 0, 2, 2]);
+      V4_10A : constant IP_Address := (Family => IPv4, V4 => [10, 0, 0, 1]);
+      V4_10B : constant IP_Address := (Family => IPv4, V4 => [10, 0, 0, 2]);
+      V6_1   : constant IP_Address :=
+        (Family => IPv6,
+         V6     => [16#20#, 16#01#, 16#0D#, 16#B8#, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+      V6_2   : constant IP_Address :=
+        (Family => IPv6,
+         V6     => [16#20#, 16#01#, 16#0D#, 16#B8#, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]);
+      P1 : constant Byte_Array (1 .. 12) :=
+        [16#13#, 16#88#, 16#11#, 16#51#, 0, 12, 0, 0,
+         Character'Pos ('T'), Character'Pos ('E'),
+         Character'Pos ('S'), Character'Pos ('T')];
+      P2 : constant Byte_Array (1 .. 13) :=
+        [16#C8#, 16#22#, 16#11#, 16#51#, 0, 13, 0, 0,
+         Character'Pos ('H'), Character'Pos ('e'), Character'Pos ('l'),
+         Character'Pos ('l'), Character'Pos ('o')];
+      P3 : constant Byte_Array (1 .. 8) :=
+        [16#04#, 16#D2#, 16#11#, 16#51#, 0, 8, 0, 0];
+      P4 : constant Byte_Array (1 .. 12) :=
+        [16#13#, 16#88#, 16#11#, 16#51#, 0, 12, 0, 0,
+         Character'Pos ('Q'), Character'Pos ('U'),
+         Character'Pos ('I'), Character'Pos ('C')];
+      P5 : constant Byte_Array (1 .. 13) :=
+        [16#C8#, 16#23#, 16#11#, 16#51#, 0, 13, 0, 0,
+         Character'Pos ('H'), Character'Pos ('e'), Character'Pos ('l'),
+         Character'Pos ('l'), Character'Pos ('o')];
+      P6 : constant Byte_Array (1 .. 8) :=
+        [16#11#, 16#51#, 16#11#, 16#51#, 0, 8, 0, 0];
+
+      procedure V1 with
+        Ghost,
+        Post =>
+          Spec_Checksum (V4_A, V4_B, P1) = 16#AF5F#
+          and then Compute_Checksum (V4_A, V4_B, P1) = 16#AF5F#;
+      procedure V1 is
+      begin
+         Unfold_Words (P1);
+      end V1;
+
+      procedure V2 with
+        Ghost,
+        Post =>
+          Spec_Checksum (Loopback_V4_Addr, Loopback_V4_Addr, P2) = 16#048C#
+          and then Compute_Checksum (Loopback_V4_Addr, Loopback_V4_Addr, P2) = 16#048C#;
+      procedure V2 is
+      begin
+         Unfold_Words (P2);
+      end V2;
+
+      procedure V3 with
+        Ghost,
+        Post =>
+          Spec_Checksum (V4_10A, V4_10B, P3) = 16#D5B8#
+          and then Compute_Checksum (V4_10A, V4_10B, P3) = 16#D5B8#;
+      procedure V3 is
+      begin
+         Unfold_Words (P3);
+      end V3;
+
+      procedure V4 with
+        Ghost,
+        Post =>
+          Spec_Checksum (V6_1, V6_2, P4) = 16#E4EF#
+          and then Compute_Checksum (V6_1, V6_2, P4) = 16#E4EF#;
+      procedure V4 is
+      begin
+         Unfold_Words (P4);
+      end V4;
+
+      procedure V5 with
+        Ghost,
+        Post =>
+          Spec_Checksum (Loopback_V6_Addr, Loopback_V6_Addr, P5) = 16#028C#
+          and then Compute_Checksum (Loopback_V6_Addr, Loopback_V6_Addr, P5) = 16#028C#;
+      procedure V5 is
+      begin
+         Unfold_Words (P5);
+      end V5;
+
+      procedure V6 with
+        Ghost,
+        Post =>
+          Spec_Checksum (Loopback_V6_Addr, Loopback_V6_Addr, P6) = 16#DD3A#
+          and then Compute_Checksum (Loopback_V6_Addr, Loopback_V6_Addr, P6) = 16#DD3A#;
+      procedure V6 is
+      begin
+         Unfold_Words (P6);
+      end V6;
+   begin
+      V1; V2; V3; V4; V5; V6;
+   end Lemma_RFC_Checksum_Vectors;
+
 end Sparquic.Packet;

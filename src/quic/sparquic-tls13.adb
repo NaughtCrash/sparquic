@@ -236,8 +236,9 @@ package body Sparquic.TLS13 is
       Diff : Byte := 0;
    begin
       for I in A'Range loop
-         pragma Loop_Invariant (True);
          Diff := Diff or (A (I) xor B (I));
+         pragma Loop_Invariant
+           ((Diff = 0) = (for all J in A'First .. I => A (J) = B (J)));
       end loop;
       return Diff = 0;
    end Digests_Equal_CT;
@@ -246,8 +247,9 @@ package body Sparquic.TLS13 is
       Diff : Byte := 0;
    begin
       for I in A'Range loop
-         pragma Loop_Invariant (True);
          Diff := Diff or (A (I) xor B (I));
+         pragma Loop_Invariant
+           ((Diff = 0) = (for all J in A'First .. I => A (J) = B (J)));
       end loop;
       return Diff = 0;
    end Digests_384_Equal_CT;
@@ -1715,40 +1717,49 @@ package body Sparquic.TLS13 is
          Status   => Status);
    end Encode_Certificate;
 
+   --  Shared RFC 8446 §4.4.3 signed-content builder (64 x 0x20 || Ctx || 0x00 || TH).
+   function Build_CV_Input_Generic
+     (Ctx : String;
+      TH  : Byte_Array) return Byte_Array
+   with
+     Pre  => Ctx'First = 1
+       and then Ctx'Length = 33
+       and then TH'First = 1
+       and then TH'Length <= 48,
+     Post => Is_CV_Input_Layout (Build_CV_Input_Generic'Result, Ctx, TH)
+   is
+      Res : Byte_Array (1 .. 98 + TH'Length) := [1 .. 64 => 16#20#, others => 0];
+   begin
+      for I in 0 .. 32 loop
+         Res (65 + I) := Byte (Character'Pos (Ctx (1 + I)));
+         pragma Loop_Invariant
+           ((for all J in 1 .. 64 => Res (J) = 16#20#)
+            and then (for all J in 0 .. I => Res (65 + J) = Byte (Character'Pos (Ctx (1 + J)))));
+      end loop;
+      Res (98) := 0;
+      for I in 1 .. TH'Length loop
+         Res (98 + I) := TH (I);
+         pragma Loop_Invariant
+           ((for all J in 1 .. 64 => Res (J) = 16#20#)
+            and then (for all J in 0 .. 32 => Res (65 + J) = Byte (Character'Pos (Ctx (1 + J))))
+            and then Res (98) = 0
+            and then (for all J in 1 .. I => Res (98 + J) = TH (J)));
+      end loop;
+      return Res;
+   end Build_CV_Input_Generic;
+
    function Build_Cert_Verify_Input
      (Transcript_Hash : SHA256_Digest) return Cert_Verify_Input
    is
-      Ctx : constant String := "TLS 1.3, server CertificateVerify";
-      Res : Cert_Verify_Input := [1 .. 64 => 16#20#, others => 0];
    begin
-      for I in 0 .. Ctx'Length - 1 loop
-         pragma Loop_Invariant (True);
-         Res (65 + I) := Byte (Character'Pos (Ctx (Ctx'First + I)));
-      end loop;
-      Res (98) := 0;
-      for I in 1 .. 32 loop
-         pragma Loop_Invariant (True);
-         Res (98 + I) := Transcript_Hash (I);
-      end loop;
-      return Res;
+      return Build_CV_Input_Generic (Server_CV_Context, Transcript_Hash);
    end Build_Cert_Verify_Input;
 
    function Build_Cert_Verify_Input_384
      (Transcript_Hash : SHA384_Digest) return Cert_Verify_Input_384
    is
-      Ctx : constant String := "TLS 1.3, server CertificateVerify";
-      Res : Cert_Verify_Input_384 := [1 .. 64 => 16#20#, others => 0];
    begin
-      for I in 0 .. Ctx'Length - 1 loop
-         pragma Loop_Invariant (True);
-         Res (65 + I) := Byte (Character'Pos (Ctx (Ctx'First + I)));
-      end loop;
-      Res (98) := 0;
-      for I in 1 .. 48 loop
-         pragma Loop_Invariant (True);
-         Res (98 + I) := Transcript_Hash (I);
-      end loop;
-      return Res;
+      return Build_CV_Input_Generic (Server_CV_Context, Transcript_Hash);
    end Build_Cert_Verify_Input_384;
 
    procedure Encode_Certificate_Verify_Scheme
@@ -1920,8 +1931,16 @@ package body Sparquic.TLS13 is
       Buf (Offset + 3) := 32;
 
       for I in 1 .. 32 loop
-         pragma Loop_Invariant (Buf (Offset) = HS_Finished);
          Buf (Offset + 3 + I) := Verify_Data (I);
+         pragma Loop_Invariant
+           (Buf (Offset) = HS_Finished
+            and then Buf (Offset + 1) = 0
+            and then Buf (Offset + 2) = 0
+            and then Buf (Offset + 3) = 32
+            and then (for all J in 1 .. I => Buf (Offset + 3 + J) = Verify_Data (J))
+            and then (for all J in Buf'Range =>
+                        (if J < Offset or else J > Offset + 35 then
+                           Buf (J) = Buf'Loop_Entry (J))));
       end loop;
 
       Written := 36;
@@ -1951,8 +1970,9 @@ package body Sparquic.TLS13 is
       end if;
 
       for I in 1 .. 32 loop
-         pragma Loop_Invariant (True);
          Verify_Data (I) := Buf (Offset + 3 + I);
+         pragma Loop_Invariant
+           (for all J in 1 .. I => Verify_Data (J) = Buf (Offset + 3 + J));
       end loop;
 
       Consumed := 36;
@@ -2826,6 +2846,12 @@ package body Sparquic.TLS13 is
             Out_Buf (4) := 48;
             for I in 1 .. 48 loop
                Out_Buf (4 + I) := D384 (I);
+               pragma Loop_Invariant
+                 (Out_Buf (1) = HS_Message_Hash
+                  and then Out_Buf (2) = 0
+                  and then Out_Buf (3) = 0
+                  and then Out_Buf (4) = 48
+                  and then (for all J in 1 .. I => Out_Buf (4 + J) = D384 (J)));
             end loop;
             Out_Len := 52;
          end;
@@ -2836,6 +2862,12 @@ package body Sparquic.TLS13 is
             Out_Buf (4) := 32;
             for I in 1 .. 32 loop
                Out_Buf (4 + I) := D256 (I);
+               pragma Loop_Invariant
+                 (Out_Buf (1) = HS_Message_Hash
+                  and then Out_Buf (2) = 0
+                  and then Out_Buf (3) = 0
+                  and then Out_Buf (4) = 32
+                  and then (for all J in 1 .. I => Out_Buf (4 + J) = D256 (J)));
             end loop;
             Out_Len := 36;
          end;
@@ -3451,37 +3483,15 @@ package body Sparquic.TLS13 is
    function Build_Client_Cert_Verify_Input
      (Transcript_Hash : SHA256_Digest) return Cert_Verify_Input
    is
-      Ctx : constant String := "TLS 1.3, client CertificateVerify";
-      Res : Cert_Verify_Input := [1 .. 64 => 16#20#, others => 0];
    begin
-      for I in 0 .. Ctx'Length - 1 loop
-         pragma Loop_Invariant (True);
-         Res (65 + I) := Byte (Character'Pos (Ctx (Ctx'First + I)));
-      end loop;
-      Res (98) := 0;
-      for I in 1 .. 32 loop
-         pragma Loop_Invariant (True);
-         Res (98 + I) := Transcript_Hash (I);
-      end loop;
-      return Res;
+      return Build_CV_Input_Generic (Client_CV_Context, Transcript_Hash);
    end Build_Client_Cert_Verify_Input;
 
    function Build_Client_Cert_Verify_Input_384
      (Transcript_Hash : SHA384_Digest) return Cert_Verify_Input_384
    is
-      Ctx : constant String := "TLS 1.3, client CertificateVerify";
-      Res : Cert_Verify_Input_384 := [1 .. 64 => 16#20#, others => 0];
    begin
-      for I in 0 .. Ctx'Length - 1 loop
-         pragma Loop_Invariant (True);
-         Res (65 + I) := Byte (Character'Pos (Ctx (Ctx'First + I)));
-      end loop;
-      Res (98) := 0;
-      for I in 1 .. 48 loop
-         pragma Loop_Invariant (True);
-         Res (98 + I) := Transcript_Hash (I);
-      end loop;
-      return Res;
+      return Build_CV_Input_Generic (Client_CV_Context, Transcript_Hash);
    end Build_Client_Cert_Verify_Input_384;
 
    procedure Decode_Client_Cert_Flight

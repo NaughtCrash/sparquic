@@ -1,7 +1,5 @@
 pragma SPARK_Mode (On);
 
-with Sparquic.HW_Crypto;
-
 package body Sparquic.Ed25519 is
 
    function Derive_Public_Key (Seed : Ed25519_Seed) return Ed25519_Public is

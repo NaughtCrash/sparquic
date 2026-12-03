@@ -493,10 +493,10 @@ package body Sparquic.Connection is
 
       Top_W := (Old_HW - 1) / 64;
       for W in reverse 0 .. Top_W loop
-         pragma Loop_Invariant (T.High_Water = Old_HW);
+         pragma Loop_Invariant (T = T'Loop_Entry and then T.High_Water = Old_HW);
          if T.Used_Bits (W) /= 0 then
             for B in reverse 0 .. 63 loop
-               pragma Loop_Invariant (T.High_Water = Old_HW);
+               pragma Loop_Invariant (T = T'Loop_Entry and then T.High_Water = Old_HW);
                declare
                   Cand : constant Natural := W * 64 + B + 1;
                begin

@@ -27,15 +27,26 @@ is
    with
      Global => null,
      Post   => Is_Valid_Shard (S)
-       and then S.Table.High_Water = 0;
+       and then S.Table.High_Water = 0
+       and then S.Table.Active_Count = 0
+       and then S.Shard_ID = ID
+       and then S.Shard_Count = Count
+       and then not S.Reject_New_Conns
+       and then S.Metrics = Zero_Metrics;
 
+   --  Demand-paged tail reclamation: only the high-water mark may shrink; active
+   --  connection accounting is never altered (OS page reclamation itself is a native
+   --  assumption documented in Sparquic.OS_FFI).
    procedure Maybe_Reclaim_Shard_Tail
      (S     : in out Shard_State;
       Conns : in out Conn_Array)
    with
      Global => (In_Out => Network),
      Pre    => Is_Valid_Shard (S),
-     Post   => Is_Valid_Shard (S);
+     Post   => Is_Valid_Shard (S)
+       and then S.Table.High_Water <= S.Table.High_Water'Old
+       and then S.Table.Active_Count = S.Table.Active_Count'Old
+       and then S.Table.Count = S.Table.Count'Old;
 
    procedure Run_Multi_Worker
      (Num_Workers     : Worker_Index;

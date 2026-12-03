@@ -355,14 +355,28 @@ package Sparquic.Connection is
       First_Unacked_Ms      => 0,
       Streams               => Default_Stream_Manager);
 
-   --  Explicitly zeroize all cryptographic secrets & state in a connection slot.
+   --  Logically zeroize all cryptographic secrets & state in a connection slot: every key
+   --  epoch (Initial, Handshake, 1-RTT current/next, 0-RTT) becomes Zero_Keys.  This is a
+   --  value-level guarantee only; it does not prove physical erasure of prior memory
+   --  contents (compiler dead-store elimination, swap, or cache residues are out of scope).
    procedure Zeroize_Connection (Conn : out QUIC_Connection) with
-     Post => not Conn.Active
+     Global => null,
+     Post   => Conn = Empty_Connection
+       and then not Conn.Active
        and then Conn.Local_Secret = Zero_Key
        and then Conn.Handshake_Secret = Zero_Digest
        and then Conn.Handshake_Secret_384 = SHA512.Zero_Digest_384
+       and then Conn.Init_Client_Keys = Zero_Keys
+       and then Conn.Init_Server_Keys = Zero_Keys
+       and then Conn.HS_Client_Keys = Zero_Keys
+       and then Conn.HS_Server_Keys = Zero_Keys
        and then Conn.App_Client_Keys = Zero_Keys
-       and then Conn.App_Server_Keys = Zero_Keys;
+       and then Conn.App_Server_Keys = Zero_Keys
+       and then Conn.App_Client_Next_Keys = Zero_Keys
+       and then Conn.App_Server_Next_Keys = Zero_Keys
+       and then Conn.Zero_RTT_Client_Keys = Zero_Keys
+       and then Conn.Zero_RTT_Early_Sec = Zero_Digest
+       and then Conn.Zero_RTT_Early_384 = SHA512.Zero_Digest_384;
 
    --  RFC 9000 Section 8.1: Enforce 3x anti-amplification limit before address validation.
    function Can_Send_Bytes (Conn : QUIC_Connection; Len : Datagram_Length) return Boolean is
@@ -454,7 +468,8 @@ package Sparquic.Connection is
      Post => Is_Valid_Table (T)
        and then Old_HW = T.High_Water'Old
        and then New_HW = T.High_Water
-       and then New_HW <= Old_HW;
+       and then New_HW <= Old_HW
+       and then T = (T'Old with delta High_Water => New_HW);
 
    --  O(1) hash registration of an alternate / extra Local_CID for Idx.
    procedure Register_Alt_CID
@@ -1131,9 +1146,23 @@ package Sparquic.Connection is
       Next : Positive          := 1;
    end record;
 
-   --  ECN accounting & TX marking helpers (RFC 9000 Section 13.4).
+   --  ECN accounting & TX marking helpers (RFC 9000 Section 13.4).  Exactly the counter
+   --  for the received codepoint is incremented (saturating at 2^62 - 1); every other
+   --  connection field is preserved.
    procedure Record_Rx_ECN (Conn : in out QUIC_Connection; ECN : ECN_Codepoint) with
-     Post => Conn.Active = Conn'Old.Active
+     Global => null,
+     Post   => Conn =
+       (Conn'Old with delta
+          ECN_ECT0_Rx =>
+            (if ECN = ECN_ECT0 and then Conn'Old.ECN_ECT0_Rx < Max_VarInt
+             then Conn'Old.ECN_ECT0_Rx + 1 else Conn'Old.ECN_ECT0_Rx),
+          ECN_ECT1_Rx =>
+            (if ECN = ECN_ECT1 and then Conn'Old.ECN_ECT1_Rx < Max_VarInt
+             then Conn'Old.ECN_ECT1_Rx + 1 else Conn'Old.ECN_ECT1_Rx),
+          ECN_CE_Rx   =>
+            (if ECN = ECN_CE and then Conn'Old.ECN_CE_Rx < Max_VarInt
+             then Conn'Old.ECN_CE_Rx + 1 else Conn'Old.ECN_CE_Rx))
+       and then Conn.Active = Conn'Old.Active
        and then Conn.Is_Server = Conn'Old.Is_Server
        and then Conn.State = Conn'Old.State;
 
@@ -1351,6 +1380,21 @@ package Sparquic.Connection is
       Key_Phase        : Boolean         := False;
    end record;
 
-   function Get_Stats (Conn : QUIC_Connection) return Connection_Stats;
+   --  Field-by-field correspondence of the telemetry snapshot with connection state.
+   function Get_Stats (Conn : QUIC_Connection) return Connection_Stats with
+     Global => null,
+     Post   => Get_Stats'Result.State = Conn.State
+       and then Get_Stats'Result.Negotiated_Proto = Conn.Negotiated_Proto
+       and then Get_Stats'Result.CC_Algo = Conn.Rec.Algo
+       and then Get_Stats'Result.Bytes_Received = Conn.Bytes_Received
+       and then Get_Stats'Result.Bytes_Sent = Conn.Bytes_Sent
+       and then Get_Stats'Result.Min_RTT_Ms = Conn.Rec.RTT.Min_RTT_Ms
+       and then Get_Stats'Result.Smoothed_RTT_Ms = Conn.Rec.RTT.Smoothed_RTT_Ms
+       and then Get_Stats'Result.RTTVar_Ms = Conn.Rec.RTT.RTT_Var_Ms
+       and then Get_Stats'Result.CWND = Conn.Rec.Congestion_Window
+       and then Get_Stats'Result.Bytes_In_Flight = Conn.Rec.Bytes_In_Flight
+       and then Get_Stats'Result.Path_MTU = Positive'Max (1, Conn.Current_PLPMTU)
+       and then Get_Stats'Result.Active_Streams = Conn.Streams.Active_Count
+       and then Get_Stats'Result.Key_Phase = Conn.Current_Key_Phase;
 
 end Sparquic.Connection;
