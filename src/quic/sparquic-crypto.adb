@@ -416,15 +416,30 @@ package body Sparquic.Crypto is
       declare
          Mid : constant Datagram_Buffer := Work;
          S2  : constant AES128_Block := Mid (PN_Offset + 4 .. PN_Offset + 19);
+         M1  : constant HP_Mask := Compute_HP_Mask (HP_Key, Buf (PN_Offset + 4 .. PN_Offset + 19));
+         M2  : constant HP_Mask := Compute_HP_Mask (HP_Key, Mid (PN_Offset + 4 .. PN_Offset + 19));
       begin
          pragma Assert (for all I in 1 .. 16 => S2 (I) = S1 (I));
          Lemma_Spec_AES_ECB_Ext
-           (Spec_AES_RK (HP_Key), Spec_AES_RK (HP_Key), 10, S1, S2);
+            (Spec_AES_RK (HP_Key), Spec_AES_RK (HP_Key), 10, S1, S2);
+         pragma Assert (M2 = M1);
          Remove_Header_Protection
            (HP_Key, Is_Long_Header, PN_Offset, Work, Packet_Len, Out_PL, St2);
          pragma Assert (St2 = Ok);
          pragma Assert (Work (1) = Buf (1));
          pragma Assert (Out_PL = PN_Len);
+         pragma Assert (Mid (PN_Offset) = (Buf (PN_Offset) xor M1 (2)));
+         pragma Assert (Work (PN_Offset) = (Mid (PN_Offset) xor M2 (2)));
+         pragma Assert (Work (PN_Offset) = Buf (PN_Offset));
+         if Out_PL >= 2 then
+            pragma Assert (Work (PN_Offset + 1) = Buf (PN_Offset + 1));
+         end if;
+         if Out_PL >= 3 then
+            pragma Assert (Work (PN_Offset + 2) = Buf (PN_Offset + 2));
+         end if;
+         if Out_PL >= 4 then
+            pragma Assert (Work (PN_Offset + 3) = Buf (PN_Offset + 3));
+         end if;
          pragma Assert
            (for all K in 0 .. Out_PL - 1 =>
               Work (PN_Offset + K) = Buf (PN_Offset + K));
@@ -433,6 +448,11 @@ package body Sparquic.Crypto is
               (if I /= 1 and then (I < PN_Offset or else I >= PN_Offset + Out_PL)
                then Work (I) = Mid (I) and then Mid (I) = Buf (I)));
       end;
+      pragma Assert
+        (for all I in Work'Range =>
+           (if I = 1 then Work (I) = Buf (I)
+            elsif I >= PN_Offset and then I < PN_Offset + PN_Len then Work (I) = Buf (I)
+            else Work (I) = Buf (I)));
       pragma Assert (for all I in Work'Range => Work (I) = Buf (I));
    end Lemma_Header_Protection_Roundtrip;
 

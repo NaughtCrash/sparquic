@@ -74,9 +74,9 @@ void quic_afl_defer_init(void) {
 }
 EOF
 
-python3 - "$WORK_TMP/target/src/quic/quic_server_main.adb" "$WORK_TMP/target/spark.adc" <<'PY'
+python3 - "$WORK_TMP/target/src/quic/quic_server_main.adb" "$WORK_TMP/target/spark.adc" "$WORK_TMP/target/src/quic/sparquic-worker_pool.ads" <<'PY'
 import sys
-p, adc_p = sys.argv[1], sys.argv[2]
+p, adc_p, wp_p = sys.argv[1], sys.argv[2], sys.argv[3]
 adc = (
     open(adc_p)
     .read()
@@ -84,6 +84,14 @@ adc = (
     .replace("pragma Partition_Elaboration_Policy (Sequential);\n", "")
 )
 open(adc_p, "w").write(adc)
+wp = open(wp_p).read()
+assert "pragma Elaborate_All (Sparquic.OS_FFI);\n" in wp, "Worker_Pool Elaborate_All anchor not found"
+wp = wp.replace(
+    "pragma Elaborate_All (Sparquic.OS_FFI);\n",
+    "pragma Elaborate_All (Sparquic.OS_FFI);\npragma Elaborate_All (Sparquic.Server_State);\n",
+    1,
+)
+open(wp_p, "w").write(wp)
 s = open(p).read()
 s = s.replace("pragma SPARK_Mode (On);", "pragma SPARK_Mode (Off);", 1)
 s = s.replace(

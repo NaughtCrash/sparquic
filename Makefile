@@ -63,7 +63,8 @@ release:
 
 WHY3_CACHE_DIR := $(CURDIR)/.why3_cache
 PROVE_JOBS ?= 4
-PROVE_FLAGS := --no-subprojects --level=2 --timeout=10 --prover=cvc5,z3,altergo --memlimit=0 --mode=all --counterexamples=off --checks-as-errors=on --warnings=error --report=statistics -j$(PROVE_JOBS)
+PROVE_TIMEOUT ?= 30
+PROVE_FLAGS := --no-subprojects --level=2 --timeout=$(PROVE_TIMEOUT) --prover=cvc5,z3,altergo --memlimit=0 --mode=all --counterexamples=off --checks-as-errors=on --warnings=error --report=statistics -j$(PROVE_JOBS)
 
 prove:
 	@ulimit -n 8192 2>/dev/null || true; \

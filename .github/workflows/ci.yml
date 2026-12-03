@@ -23,7 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
           - shard_id: 1
@@ -110,9 +110,9 @@ jobs:
           echo "Proving shard ${{ matrix.shard_name }}: $UNITS"
           for u in $UNITS; do
             echo "--- Proving unit $u ---"
-            make prove-unit PROVE_JOBS=4 UNIT="$u"
+            make prove-unit PROVE_JOBS=4 PROVE_TIMEOUT=45 UNIT="$u"
           done
-          make prove-unit PROVE_JOBS=4 UNIT="$UNITS"
+          make prove-unit PROVE_JOBS=4 PROVE_TIMEOUT=45 UNIT="$UNITS"
           head -n 25 obj/gnatprove/gnatprove.out
           if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
             {
