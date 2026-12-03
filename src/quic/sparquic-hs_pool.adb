@@ -17,6 +17,13 @@ is
       return S > 0 and then P.Slots (S).Flight.Init.Length > 0;
    end Has_Saved_Init_Flight;
 
+   function Saved_Init_Slot_Flags
+     (P : HS_Pool_State) return HS_Slot_Bool_Array
+   is
+     ([for K in HS_Pool_Idx =>
+         (if K <= P.High_Water then P.Slots (K).Flight.Init.Length > 0
+          else False)]);
+
    function Get_Flight
      (P   : HS_Pool_State;
       Idx : Conn_Index) return Saved_HS_Flight

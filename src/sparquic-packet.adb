@@ -120,14 +120,26 @@ package body Sparquic.Packet is
         (Src_IP => Src_IP,
          Dst_IP => Dst_IP,
          Packet => Out_Packet.Data (1 .. Total_Len));
+      pragma Assert (Pre_Csum = Out_Packet.Data (1 .. Total_Len));
+      pragma Assert (Csum = Spec_Checksum (Src_IP, Dst_IP, Pre_Csum));
 
       Out_Packet.Data (7) := High_Byte (Csum);
       Out_Packet.Data (8) := Low_Byte (Csum);
+      pragma Assert (Decode_U16_BE (Out_Packet.Data (7), Out_Packet.Data (8)) = Csum);
 
       Lemma_Words_Sum_Ignores_Csum
         (A         => Pre_Csum,
          B         => Out_Packet.Data (1 .. Total_Len),
          Num_Words => Total_Len / 2);
+      pragma Assert
+        (if Total_Len mod 2 = 1 then
+           Total_Len >= 9 and then Pre_Csum (Total_Len) = Out_Packet.Data (Total_Len));
+      pragma Assert
+        (Spec_Raw_Sum (Src_IP, Dst_IP, Pre_Csum) =
+           Spec_Raw_Sum (Src_IP, Dst_IP, Out_Packet.Data (1 .. Total_Len)));
+      pragma Assert
+        (Spec_Checksum (Src_IP, Dst_IP, Pre_Csum) =
+           Spec_Checksum (Src_IP, Dst_IP, Out_Packet.Data (1 .. Total_Len)));
 
       Status := Ok;
    end Encode_UDP_Packet;

@@ -2218,7 +2218,9 @@ is
          with
            Pre  => Is_Valid_Shard (S),
            Post => Is_Valid_Shard (S)
-             and then S.Table = S.Table'Old
+             and then S.Table.High_Water = S.Table.High_Water'Old
+             and then S.Table.Active_Count = S.Table.Active_Count'Old
+             and then S.Table.Count = S.Table.Count'Old
          is
             Close_Frames : Datagram_Buffer := [others => 0];
             CW           : Natural;

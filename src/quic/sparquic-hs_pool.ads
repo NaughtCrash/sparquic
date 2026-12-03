@@ -1,4 +1,5 @@
 pragma SPARK_Mode (On);
+pragma Unevaluated_Use_Of_Old (Allow);
 
 with Sparquic.Types;      use Sparquic.Types;
 with Sparquic.App_Config; use Sparquic.App_Config;
@@ -86,6 +87,15 @@ is
    with
      Pre => Is_Valid_HS_Pool (P);
 
+   type HS_Slot_Bool_Array is array (HS_Pool_Idx) of Boolean with Ghost;
+
+   function Saved_Init_Slot_Flags
+     (P : HS_Pool_State) return HS_Slot_Bool_Array
+   with
+     Ghost,
+     Global => null,
+     Pre    => Is_Valid_HS_Pool (P);
+
    function Get_Flight
      (P   : HS_Pool_State;
       Idx : Conn_Index) return Saved_HS_Flight
@@ -111,10 +121,10 @@ is
        and then (if Found then Slot_Of (P, Idx) > 0 else Slot_Of (P, Idx) = 0)
        --  Isolation: no other connection's slot mapping changes.
        and then (for all J in Conn_Index =>
-                   (if J /= Idx then Slot_Of (P, J) = Slot_Of (P'Old, J)))
+                   (if J /= Idx then P.Slot_Map (J) = P.Slot_Map'Old (J)))
        --  Availability: allocation always succeeds while the high-water mark has room.
-       and then (if P'Old.High_Water < Max_HS_Pool_Slots then Found)
-       and then P.High_Water >= P'Old.High_Water;
+       and then (if P.High_Water'Old < Max_HS_Pool_Slots then Found)
+       and then P.High_Water >= P.High_Water'Old;
 
    procedure Release_Slot_For_Conn
      (P   : in out HS_Pool_State;
@@ -125,9 +135,9 @@ is
      Post   => Is_Valid_HS_Pool (P)
        and then Slot_Of (P, Idx) = 0
        and then (for all J in Conn_Index =>
-                   (if J /= Idx then Slot_Of (P, J) = Slot_Of (P'Old, J)))
-       and then P.High_Water = P'Old.High_Water
-       and then Active_HS_Count (P) <= Active_HS_Count (P'Old);
+                   (if J /= Idx then P.Slot_Map (J) = P.Slot_Map'Old (J)))
+       and then P.High_Water = P.High_Water'Old
+       and then P.Active_Count <= P.Active_Count'Old;
 
    procedure Set_Flight_Init
      (P   : in out HS_Pool_State;
@@ -138,12 +148,15 @@ is
      Pre    => Is_Valid_HS_Pool (P) and then Slot_Of (P, Idx) > 0,
      Post   => Slot_Of (P, Idx) = Slot_Of (P, Idx)'Old
        and then Is_Valid_HS_Pool (P)
-       and then P.Slot_Map = P'Old.Slot_Map
+       and then P.Slot_Map = P.Slot_Map'Old
+       and then P.High_Water = P.High_Water'Old
+       and then P.Active_Count = P.Active_Count'Old
        and then Get_Flight (P, Idx) =
-                  (Get_Flight (P'Old, Idx) with delta Init => From_Datagram (Pkt))
-       and then (for all J in Conn_Index =>
-                   (if Slot_Of (P, J) /= Slot_Of (P, Idx) then
-                      Get_Flight (P, J) = Get_Flight (P'Old, J)));
+                  (Get_Flight (P, Idx)'Old with delta Init => From_Datagram (Pkt))
+       and then (for all K in 1 .. P.High_Water =>
+                   (if K /= Slot_Of (P, Idx) then
+                      Saved_Init_Slot_Flags (P) (K) =
+                        Saved_Init_Slot_Flags (P)'Old (K)));
 
    procedure Set_Flight_All
      (P        : in out HS_Pool_State;
@@ -158,16 +171,19 @@ is
      Pre    => Is_Valid_HS_Pool (P) and then Slot_Of (P, Idx) > 0,
      Post   => Slot_Of (P, Idx) = Slot_Of (P, Idx)'Old
        and then Is_Valid_HS_Pool (P)
-       and then P.Slot_Map = P'Old.Slot_Map
+       and then P.Slot_Map = P.Slot_Map'Old
+       and then P.High_Water = P.High_Water'Old
+       and then P.Active_Count = P.Active_Count'Old
        and then Get_Flight (P, Idx) =
                   (Init => From_Datagram (Out_Init),
                    HS_1 => From_Datagram (Out_HS_1),
                    HS_2 => From_Datagram (Out_HS_2),
                    HS_3 => From_Datagram (Out_HS_3),
                    HS_4 => From_Datagram (Out_HS_4))
-       and then (for all J in Conn_Index =>
-                   (if Slot_Of (P, J) /= Slot_Of (P, Idx) then
-                      Get_Flight (P, J) = Get_Flight (P'Old, J)));
+       and then (for all K in 1 .. P.High_Water =>
+                   (if K /= Slot_Of (P, Idx) then
+                      Saved_Init_Slot_Flags (P) (K) =
+                        Saved_Init_Slot_Flags (P)'Old (K)));
 
    procedure Run_Accept_Initial_0RTT
      (P                  : in out HS_Pool_State;

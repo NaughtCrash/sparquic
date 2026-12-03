@@ -77,7 +77,12 @@ EOF
 python3 - "$WORK_TMP/target/src/quic/quic_server_main.adb" "$WORK_TMP/target/spark.adc" <<'PY'
 import sys
 p, adc_p = sys.argv[1], sys.argv[2]
-adc = open(adc_p).read().replace("pragma Profile (Jorvik);\n", "")
+adc = (
+    open(adc_p)
+    .read()
+    .replace("pragma Profile (Jorvik);\n", "")
+    .replace("pragma Partition_Elaboration_Policy (Sequential);\n", "")
+)
 open(adc_p, "w").write(adc)
 s = open(p).read()
 s = s.replace("pragma SPARK_Mode (On);", "pragma SPARK_Mode (Off);", 1)
@@ -95,9 +100,10 @@ s = s.replace(
     "   begin\n      C_AFL_Defer_Init;\n      while not Shutdown_Req loop",
     1,
 )
+assert "   Print_Metrics (Total_Metrics);\n   OS_Exit (0);\nend QUIC_Server_Main;" in s, "Main exit anchor not found"
 s = s.replace(
-    "   Print_Metrics (Total_Metrics);\nend QUIC_Server_Main;",
-    "   Print_Metrics (Total_Metrics);\nexception\n   when others =>\n      C_Abort;\nend QUIC_Server_Main;",
+    "   Print_Metrics (Total_Metrics);\n   OS_Exit (0);\nend QUIC_Server_Main;",
+    "   Print_Metrics (Total_Metrics);\n   OS_Exit (0);\nexception\n   when others =>\n      C_Abort;\nend QUIC_Server_Main;",
     1,
 )
 open(p, "w").write(s)

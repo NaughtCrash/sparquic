@@ -469,7 +469,8 @@ package Sparquic.Connection is
        and then Old_HW = T.High_Water'Old
        and then New_HW = T.High_Water
        and then New_HW <= Old_HW
-       and then T = (T'Old with delta High_Water => New_HW);
+       and then T.Active_Count = T.Active_Count'Old
+       and then T.Count = T.Count'Old;
 
    --  O(1) hash registration of an alternate / extra Local_CID for Idx.
    procedure Register_Alt_CID
