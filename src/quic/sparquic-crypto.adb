@@ -437,7 +437,7 @@ package body Sparquic.Crypto is
          if Out_PL >= 3 then
             pragma Assert (Work (PN_Offset + 2) = Buf (PN_Offset + 2));
          end if;
-         if Out_PL >= 4 then
+         if Out_PL = 4 then
             pragma Assert (Work (PN_Offset + 3) = Buf (PN_Offset + 3));
          end if;
          pragma Assert
