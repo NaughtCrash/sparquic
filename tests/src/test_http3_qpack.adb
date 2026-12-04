@@ -1733,6 +1733,89 @@ package body Test_HTTP3_QPACK is
                Check ("HTTP/3 echo of 257B :path returns all 257 bytes (no 256B truncation)",
                       Ok_P and then Echo_Ok);
             end;
+
+            --  17. Multi-DATA POST exceeding 1,500B Max_Datagram_Size preserves tail without dropping bytes
+            declare
+               Post_Q    : constant Byte_Array (1 .. 19) :=
+                 [16#00#, 16#00#, 16#D4#, 16#D7#,
+                  16#50#, 16#09#, Character'Pos ('l'), Character'Pos ('o'), Character'Pos ('c'),
+                  Character'Pos ('a'), Character'Pos ('l'), Character'Pos ('h'), Character'Pos ('o'),
+                  Character'Pos ('s'), Character'Pos ('t'),
+                  16#51#, 16#02#, Character'Pos ('/'), Character'Pos ('p')];
+               D1        : Byte_Array (1 .. 800);
+               D2        : Byte_Array (1 .. 750);
+               Stream_B  : Byte_Array (1 .. 1_700) := [others => 0];
+               Tmp_B     : Byte_Array (1 .. 1_700) := [others => 0];
+               S_Pos     : Natural := 0;
+               TW        : Natural := 0;
+               Info_M    : H3_Fast_Request_Info;
+               Init_B    : Datagram_Buffer := [others => 0];
+               Cont_B    : Datagram_Buffer := [others => 0];
+               Cont_Len  : Natural := 0;
+               Cont_Cons : Natural := 0;
+               Cont_Err  : U64 := 0;
+               Cont_Tr   : Boolean := False;
+               Cont_Add  : U64 := 0;
+               Rem_B     : U64 := 0;
+               Match_M   : Boolean := True;
+            begin
+               for I in D1'Range loop
+                  D1 (I) := Byte (I mod 251);
+               end loop;
+               for I in D2'Range loop
+                  D2 (I) := Byte ((I * 3) mod 251);
+               end loop;
+               Encode_H3_Frame (H3_Frame_Headers, Post_Q, Tmp_B, TW, St_P);
+               Stream_B (1 .. TW) := Tmp_B (1 .. TW);
+               S_Pos := TW;
+               Encode_H3_Frame (H3_Frame_Data, D1, Tmp_B, TW, St_P);
+               Stream_B (S_Pos + 1 .. S_Pos + TW) := Tmp_B (1 .. TW);
+               S_Pos := S_Pos + TW;
+               Encode_H3_Frame (H3_Frame_Data, D2, Tmp_B, TW, St_P);
+               Stream_B (S_Pos + 1 .. S_Pos + TW) := Tmp_B (1 .. TW);
+               S_Pos := S_Pos + TW;
+
+               Inspect_H3_Request_Fast (Stream_B (1 .. S_Pos), Info_M, Init_B);
+               Rem_B := Info_M.Rem_Data_Bytes;
+               if Info_M.Consumed_Bytes < S_Pos then
+                  declare
+                     Tail_Len : constant Natural := S_Pos - Info_M.Consumed_Bytes;
+                     Tail_Buf : Byte_Array (1 .. Tail_Len);
+                  begin
+                     Tail_Buf (1 .. Tail_Len) :=
+                       Stream_B (Info_M.Consumed_Bytes + 1 .. S_Pos);
+                     Parse_H3_Body_Chunk_Incremental
+                       (Chunk_Bytes  => Tail_Buf,
+                        Rem_Data     => Rem_B,
+                        Body_Out     => Cont_B,
+                        Body_Len     => Cont_Len,
+                        Consumed     => Cont_Cons,
+                        Proto_Error  => Cont_Err,
+                        Saw_Trailers => Cont_Tr,
+                        Declared_Add => Cont_Add);
+                  end;
+               end if;
+               for I in 1 .. 800 loop
+                  Match_M := Match_M and then Init_B (I) = D1 (I);
+               end loop;
+               for I in 1 .. 700 loop
+                  Match_M := Match_M and then Init_B (800 + I) = D2 (I);
+               end loop;
+               for I in 1 .. 50 loop
+                  Match_M := Match_M and then Cont_B (I) = D2 (700 + I);
+               end loop;
+               Check ("HTTP/3 Inspect_H3_Request_Fast preserves tail beyond 1,500B multi-DATA cap",
+                      Info_M.Valid
+                      and then Info_M.Proto_Error = 0
+                      and then Info_M.Init_Body_Len = Max_Datagram_Size
+                      and then Info_M.Rem_Data_Bytes = 50
+                      and then Info_M.Total_Data_Bytes = 1_550
+                      and then Cont_Err = 0
+                      and then Cont_Len = 50
+                      and then Rem_B = 0
+                      and then Info_M.Consumed_Bytes + Cont_Cons = S_Pos
+                      and then Match_M);
+            end;
          end;
       end;
    end Run;

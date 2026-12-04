@@ -16,6 +16,8 @@ alire/
 # Test & benchmark build outputs
 tests/obj/
 tests/bin/
+tests/fuzz/obj_parser/
+tests/fuzz/bin_parser/
 tests/bench/bench_loadgen
 tests/bench/quiche_bench_server/target/
 tests/interop/rust_quinn_client/target/

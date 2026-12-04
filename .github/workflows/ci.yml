@@ -383,6 +383,87 @@ jobs:
         run: |
           QF_RAW_SEC=35 QF_RETRY_SEC=25 QF_INIT_SEC=35 bash tests/fuzz/run_quicfuzz_ci.sh
 
+  fuzz-parsers:
+    name: Fuzzing — Coverage-Guided Parsers + C FFI (trace-pc + -gnata + ASan/UBSan)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Clang, OpenSSL & pkg-config
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang libssl-dev pkg-config
+
+      - name: Setup Alire & GNAT 14 (Linux)
+        uses: alire-project/setup-alire@v3
+        with:
+          version: "2.1.0"
+
+      - name: Install GNAT 14 & GPRBuild
+        run: |
+          alr --non-interactive toolchain --select 'gnat_native^14' gprbuild
+          GNAT_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gnat_native_*/bin/gnatmake | head -n 1)")"
+          GPR_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gprbuild_*/bin/gprbuild | head -n 1)")"
+          echo "$GNAT_DIR" >> "$GITHUB_PATH"
+          echo "$GPR_DIR" >> "$GITHUB_PATH"
+
+      - name: Run Coverage-Guided Parser + C FFI ASan/UBSan Campaigns
+        run: |
+          PARSER_FUZZ_SEC=25 CFFI_FUZZ_SEC=20 bash tests/fuzz/run_parser_fuzz_ci.sh | tee fuzz_parsers.log
+          {
+            echo "### Direct Coverage-Guided Parsers & C FFI ASan/UBSan"
+            echo '```text'
+            grep -E "SUMMARY|mode=" fuzz_parsers.log || cat fuzz_parsers.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  fuzz-h3-semantic:
+    name: Fuzzing — Live H3 Property, Header-Accordion & QuicDrawH3 Concurrency
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install OpenSSL & pkg-config
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libssl-dev pkg-config openssl
+
+      - name: Setup Go 1.24
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: tests/interop/go_quic_client/go.sum
+
+      - name: Setup Alire & GNAT 14 (Linux)
+        uses: alire-project/setup-alire@v3
+        with:
+          version: "2.1.0"
+
+      - name: Install GNAT 14 & GPRBuild
+        run: |
+          alr --non-interactive toolchain --select 'gnat_native^14' gprbuild
+          GNAT_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gnat_native_*/bin/gnatmake | head -n 1)")"
+          GPR_DIR="$(dirname "$(ls -d "$HOME"/.local/share/alire/toolchains/gprbuild_*/bin/gprbuild | head -n 1)")"
+          echo "$GNAT_DIR" >> "$GITHUB_PATH"
+          echo "$GPR_DIR" >> "$GITHUB_PATH"
+
+      - name: Run Live H3 Semantic Property, Header-Accordion & Concurrency Fuzzer
+        run: |
+          H3_FUZZ_PROP_ITERS=220 H3_FUZZ_POST_ITERS=40 H3_FUZZ_ACC_ITERS=90 H3_FUZZ_RACE_WAVES=18 \
+            bash tests/fuzz/run_h3_property_fuzz_ci.sh | tee fuzz_h3_semantic.log
+          {
+            echo "### Live Post-Handshake H3 Property & Concurrency Fuzzing"
+            echo '```text'
+            grep -E "PASS|Starting" fuzz_h3_semantic.log || cat fuzz_h3_semantic.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
   # ===========================================================================
   # 5. Head-to-Head Benchmark Gate — Sparquic vs Cloudflare quiche
   # ===========================================================================

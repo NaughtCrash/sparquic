@@ -1107,15 +1107,16 @@ package body Sparquic.HTTP3 is
                      Init_Body (Info.Init_Body_Len + I) := Req_Bytes (Pos + HC + I - 1);
                   end loop;
                   Info.Init_Body_Len := Info.Init_Body_Len + Copy_N;
-                  if Hdr.Payload_Len > U64 (Avail) then
-                     Info.Rem_Data_Bytes := Hdr.Payload_Len - U64 (Avail);
-                     Info.Consumed_Bytes := Req_Bytes'Length;
+                  if Hdr.Payload_Len > U64 (Copy_N) then
+                     Info.Rem_Data_Bytes := Hdr.Payload_Len - U64 (Copy_N);
+                     Info.Consumed_Bytes :=
+                       Natural'Min (Req_Bytes'Length, (Pos - Req_Bytes'First) + HC + Copy_N);
                      return;
                   end if;
                   Info.Consumed_Bytes :=
-                    Natural'Min (Req_Bytes'Length, (Pos - Req_Bytes'First) + HC + Slice_Len);
-                  exit when HC + Slice_Len > Req_Bytes'Last - Pos;
-                  Pos := Pos + HC + Slice_Len;
+                    Natural'Min (Req_Bytes'Length, (Pos - Req_Bytes'First) + HC + Copy_N);
+                  exit when HC + Copy_N > Req_Bytes'Last - Pos;
+                  Pos := Pos + HC + Copy_N;
                end;
             elsif Hdr.Frame_Type = H3_Frame_Headers then
                if Info.Saw_Trailers then
