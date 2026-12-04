@@ -185,7 +185,11 @@ def pick_free_udp_port() -> int:
 
 
 def ensure_binaries_built() -> None:
-    if not LOADGEN_BIN.exists():
+    lg_src = ROOT / "tests" / "interop" / "go_quic_client" / "cmd" / "bench_loadgen" / "main.go"
+    need_lg = (not LOADGEN_BIN.exists()) or (
+        lg_src.exists() and lg_src.stat().st_mtime > LOADGEN_BIN.stat().st_mtime
+    )
+    if need_lg:
         subprocess.run(
             ["go", "build", "-o", str(LOADGEN_BIN), "./cmd/bench_loadgen"],
             cwd=str(ROOT / "tests" / "interop" / "go_quic_client"),
@@ -238,7 +242,16 @@ def run_one_case(engine: str, workers: int, workload: dict, env_files: dict, tmp
 
     log_fp = open(srv_log, "wb")
     proc = subprocess.Popen(cmd, stdout=log_fp, stderr=subprocess.STDOUT)
-    time.sleep(0.35)
+    ready_deadline = time.time() + 5.0
+    while time.time() < ready_deadline:
+        if proc.poll() is not None:
+            log_fp.close()
+            raise RuntimeError(f"{engine} exited early: {srv_log.read_text(errors='replace')}")
+        txt = srv_log.read_text(errors="replace") if srv_log.exists() else ""
+        if "listening" in txt.lower():
+            break
+        time.sleep(0.05)
+    time.sleep(0.10)
     if proc.poll() is not None:
         log_fp.close()
         raise RuntimeError(f"{engine} exited early: {srv_log.read_text(errors='replace')}")
@@ -273,14 +286,21 @@ def run_one_case(engine: str, workers: int, workload: dict, env_files: dict, tmp
         stop_f.write_text("stop")
         lg_out, lg_err = lg_proc.communicate(timeout=15)
         if lg_proc.returncode != 0:
+            srv_tail = srv_log.read_text(errors="replace")[-1500:] if srv_log.exists() else ""
             os.kill(proc.pid, signal.SIGKILL)
             os.wait4(proc.pid, 0)
             log_fp.close()
-            raise RuntimeError(f"loadgen failed: {lg_err}")
+            raise RuntimeError(f"loadgen failed: {lg_err}\nserver log:\n{srv_tail}")
         lg_data = json.loads(lg_out.strip().splitlines()[-1])
     else:
         warm_cmd = base_lg + ["-mode", workload["mode"], "-conns", "4", "-ops", "4"]
-        subprocess.run(warm_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        warm_res = subprocess.run(warm_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        if warm_res.returncode != 0:
+            srv_tail = srv_log.read_text(errors="replace")[-1500:] if srv_log.exists() else ""
+            os.kill(proc.pid, signal.SIGKILL)
+            os.wait4(proc.pid, 0)
+            log_fp.close()
+            raise RuntimeError(f"warmup failed ({engine} {workers}w {workload['name']}): {warm_res.stderr}\nserver log:\n{srv_tail}")
 
         lg_cmd = base_lg + [
             "-mode", workload["mode"],
@@ -295,11 +315,14 @@ def run_one_case(engine: str, workers: int, workload: dict, env_files: dict, tmp
                 peak_active_rss = max(peak_active_rss, sample_rss_mib(proc.pid))
         lg_out, lg_err = lg_proc.communicate()
         if lg_proc.returncode != 0:
+            srv_tail = srv_log.read_text(errors="replace")[-1500:] if srv_log.exists() else ""
             os.kill(proc.pid, signal.SIGKILL)
             os.wait4(proc.pid, 0)
             log_fp.close()
-            raise RuntimeError(f"loadgen failed ({engine} {workers}w {workload['name']}): {lg_err}")
+            raise RuntimeError(f"loadgen failed ({engine} {workers}w {workload['name']}): {lg_err}\nserver log:\n{srv_tail}")
         lg_data = json.loads(lg_out.strip().splitlines()[-1])
+        if lg_data.get("errors", 0) != 0 and lg_err.strip():
+            print(f"  [stderr {engine} {workers}w {workload['name']}]: {lg_err.strip()}", file=sys.stderr, flush=True)
         final_snap = sample_memory_kib(proc.pid)
         active_mem = {
             "rss_mib": max(peak_active_rss, final_snap["rss_mib"]),

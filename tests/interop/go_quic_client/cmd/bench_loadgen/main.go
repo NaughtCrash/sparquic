@@ -205,7 +205,7 @@ func main() {
 		var mu sync.Mutex
 		opened := make([]held, 0, *conns)
 		var wg sync.WaitGroup
-		sem := make(chan struct{}, 32)
+		sem := make(chan struct{}, 16)
 		var errCnt atomic.Int64
 
 		t0 := time.Now()
@@ -215,13 +215,26 @@ func main() {
 			go func() {
 				defer wg.Done()
 				defer func() { <-sem }()
-				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-				defer cancel()
-				c, u, dErr := dialFast(ctx, *addr, makeTLS(), qcfg)
+				var c quic.Connection
+				var u *net.UDPConn
+				var dErr error
+				for attempt := 0; attempt < 2; attempt++ {
+					ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+					c, u, dErr = dialFast(ctx, *addr, makeTLS(), qcfg)
+					cancel()
+					if dErr == nil {
+						break
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
 				if dErr != nil {
-					errCnt.Add(1)
+					if errCnt.Add(1) == 1 {
+						fmt.Fprintf(os.Stderr, "[hold_conns] dial err: %v\n", dErr)
+					}
 					return
 				}
+				ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+				defer cancel()
 				ctrl, sErr := c.OpenUniStreamSync(ctx)
 				if sErr == nil {
 					_, _ = ctrl.Write([]byte{0x00, 0x04, 0x00})
@@ -294,7 +307,7 @@ func main() {
 				buf := make([]byte, 256)
 				for k := 0; k < *opsPerConn; k++ {
 					opStart := time.Now()
-					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 					c, u, dErr := dialFast(ctx, *addr, makeTLS(), qcfg)
 					if dErr != nil {
 						cancel()
@@ -354,13 +367,23 @@ func main() {
 		connsList := make([]quic.Connection, *conns)
 		udpList := make([]*net.UDPConn, *conns)
 		for i := 0; i < *conns; i++ {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			c, u, dErr := dialFast(ctx, *addr, makeTLS(), qcfg)
-			if dErr != nil {
+			var c quic.Connection
+			var u *net.UDPConn
+			var dErr error
+			for attempt := 0; attempt < 3; attempt++ {
+				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+				c, u, dErr = dialFast(ctx, *addr, makeTLS(), qcfg)
 				cancel()
+				if dErr == nil {
+					break
+				}
+				time.Sleep(25 * time.Millisecond)
+			}
+			if dErr != nil {
 				fmt.Fprintf(os.Stderr, "persistent dial %d failed: %v\n", i, dErr)
 				os.Exit(1)
 			}
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 			if alpn == "h3" {
 				ctrl, cErr := c.OpenUniStreamSync(ctx)
 				if cErr == nil {

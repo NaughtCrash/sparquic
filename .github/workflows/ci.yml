@@ -532,6 +532,9 @@ jobs:
 
       - name: Build Sparquic release & run 8-workload head-to-head vs Cloudflare quiche
         run: |
+          if [ "$(uname -s)" = "Linux" ]; then
+            sudo sysctl -w net.core.rmem_max=8388608 net.core.wmem_max=8388608 net.core.rmem_default=2097152 >/dev/null 2>&1 || true
+          fi
           make release
           python3 tests/bench/run_quiche_vs_spark_bench.py \
             --ci \
