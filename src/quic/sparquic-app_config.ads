@@ -26,8 +26,8 @@ package Sparquic.App_Config is
    --  * Handshake pool: App_Handshake_Pool_Size (1,024) caps concurrent in-flight
    --    handshakes per shard; Retry_HS_Threshold (<= 1,024) triggers stateless
    --    RFC 9000 §8.1 Retry address validation before exhausting handshake slots,
-   --    and Soft_Max_Connections (<= App_Max_Connections) triggers CONNECTION_REFUSED.
-   App_Max_Connections           : constant := 16_384;
+   --    (<= 18,432 per shard) triggers CONNECTION_REFUSED.
+   App_Max_Connections           : constant := 18_432;
    App_Handshake_Pool_Size       : constant := 1_024;
    App_Max_Streams_Per_Conn      : constant := 32;
    App_Stream_Buffer_Size        : constant := 69632;

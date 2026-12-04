@@ -211,6 +211,28 @@ is
       if Has_Tag then
          return Tgt;
       end if;
+      --  Untagged Initial / 0-RTT with standard 8..20-byte client DCID: shard by
+      --  DCID[0] so many QUIC connections sharing one client IP/port spread cleanly
+      --  while Initial retransmissions and coalesced [Initial||0-RTT] stay pinned.
+      if (Wire.Data (1) and 16#80#) /= 0 then
+         declare
+            Ver : constant U32 :=
+              U32 (Wire.Data (2)) * 16#100_0000#
+              + U32 (Wire.Data (3)) * 16#1_0000#
+              + U32 (Wire.Data (4)) * 16#100#
+              + U32 (Wire.Data (5));
+            PT_Bits  : constant Byte := (Wire.Data (1) and 16#30#) / 16;
+            DCID_Len : constant Byte := Wire.Data (6);
+            Is_Init_Or_0RTT : constant Boolean :=
+              (if Ver = QUIC_Version_1 then PT_Bits = 0 or else PT_Bits = 1
+               elsif Ver = QUIC_Version_2 then PT_Bits = 1 or else PT_Bits = 2
+               else False);
+         begin
+            if Is_Init_Or_0RTT and then DCID_Len in 8 .. 20 then
+               return Worker_Index (1 + (Natural (Wire.Data (7)) mod Num_Workers));
+            end if;
+         end;
+      end if;
       return Peer_Hash_Shard (From_Peer, Num_Workers);
    end Route_Packet_Shard;
 

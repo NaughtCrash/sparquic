@@ -143,9 +143,12 @@ package Sparquic.Server_Engine is
        and then S.Dirty_Count = 0
        and then S.Pending_TX = 0;
 
-   --  Deterministic O(1) shard router for Incoming UDP datagrams:
-   --  * Handshake & 1-RTT Short Header packets carry server Local_CID -> low 2 bits of byte 1.
-   --  * Initial & 0-RTT packets hash client Endpoint (Addr + Port) so coalesced [Initial||0-RTT] stays together.
+   --  Deterministic O(1) shard router for incoming UDP datagrams:
+   --  * Handshake & 1-RTT Short Header packets carry server Local_CID -> low bits of byte 1.
+   --  * Initial & 0-RTT packets carrying an 8..20-byte DCID hash DCID[0] mod Num_Workers so
+   --    multiplexed connections behind one NAT/client socket spread evenly across workers
+   --    while coalesced [Initial||0-RTT] and Initial retransmissions stay pinned; shorter/other
+   --    packets fall back to client Endpoint hash.
    function Route_Packet_Shard
      (From_Peer   : Endpoint;
       Wire        : Datagram;

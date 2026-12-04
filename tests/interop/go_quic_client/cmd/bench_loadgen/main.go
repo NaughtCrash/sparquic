@@ -152,6 +152,7 @@ func main() {
 	cliKeyPath := flag.String("key", "", "optional client key PEM")
 	conns := flag.Int("conns", 32, "concurrency / persistent connections")
 	opsPerConn := flag.Int("ops", 500, "operations per worker/connection")
+	sockets := flag.Int("sockets", 0, "optional multiplexed client UDP sockets for hold_conns (0 = 1 UDP socket/conn)")
 	holdReadyFile := flag.String("ready-file", "", "ready marker file for hold_conns")
 	holdStopFile := flag.String("stop-file", "", "stop marker file for hold_conns")
 	flag.Parse()
@@ -193,7 +194,7 @@ func main() {
 	}
 	idleTimeout := 20 * time.Second
 	if *mode == "hold_conns" {
-		idleTimeout = 45 * time.Second
+		idleTimeout = 90 * time.Second
 	}
 	qcfg := &quic.Config{
 		MaxIdleTimeout:        idleTimeout,
@@ -206,25 +207,53 @@ func main() {
 			c quic.Connection
 			u *net.UDPConn
 		}
+		var trs []*quic.Transport
+		if *sockets > 0 {
+			trs = make([]*quic.Transport, *sockets)
+			for sIdx := 0; sIdx < *sockets; sIdx++ {
+				uc, uErr := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
+				if uErr != nil {
+					fmt.Fprintf(os.Stderr, "hold_conns listen %d: %v\n", sIdx, uErr)
+					os.Exit(1)
+				}
+				_ = uc.SetReadBuffer(4 * 1024 * 1024)
+				_ = uc.SetWriteBuffer(4 * 1024 * 1024)
+				trs[sIdx] = &quic.Transport{Conn: uc}
+			}
+		}
+		raddr, rErr := net.ResolveUDPAddr("udp4", *addr)
+		if rErr != nil {
+			fmt.Fprintf(os.Stderr, "resolve %s: %v\n", *addr, rErr)
+			os.Exit(1)
+		}
+
 		var mu sync.Mutex
 		opened := make([]held, 0, *conns)
 		var wg sync.WaitGroup
-		sem := make(chan struct{}, 16)
+		semCap := 16
+		if *sockets > 0 {
+			semCap = 64
+		}
+		sem := make(chan struct{}, semCap)
 		var errCnt atomic.Int64
 
 		t0 := time.Now()
 		for i := 0; i < *conns; i++ {
 			wg.Add(1)
 			sem <- struct{}{}
-			go func() {
+			go func(idx int) {
 				defer wg.Done()
 				defer func() { <-sem }()
 				var c quic.Connection
 				var u *net.UDPConn
 				var dErr error
 				for attempt := 0; attempt < 2; attempt++ {
-					ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-					c, u, dErr = dialFast(ctx, *addr, makeTLS(), qcfg)
+					ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+					if len(trs) > 0 {
+						c, dErr = trs[idx%len(trs)].Dial(ctx, raddr, makeTLS(), qcfg)
+					} else {
+						c, u, dErr = dialFast(ctx, *addr, makeTLS(), qcfg)
+					}
 					cancel()
 					if dErr == nil {
 						break
@@ -237,7 +266,7 @@ func main() {
 					}
 					return
 				}
-				ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 				defer cancel()
 				ctrl, sErr := c.OpenUniStreamSync(ctx)
 				if sErr == nil {
@@ -246,7 +275,9 @@ func main() {
 				s, sErr := c.OpenStreamSync(ctx)
 				if sErr != nil {
 					_ = c.CloseWithError(0, "err")
-					_ = u.Close()
+					if u != nil {
+						_ = u.Close()
+					}
 					errCnt.Add(1)
 					return
 				}
@@ -258,7 +289,7 @@ func main() {
 				mu.Lock()
 				opened = append(opened, held{c: c, u: u})
 				mu.Unlock()
-			}()
+			}(i)
 		}
 		wg.Wait()
 		wallMs := float64(time.Since(t0).Nanoseconds()) / 1e6
@@ -276,7 +307,12 @@ func main() {
 		}
 		for _, h := range opened {
 			_ = h.c.CloseWithError(0, "done")
-			_ = h.u.Close()
+			if h.u != nil {
+				_ = h.u.Close()
+			}
+		}
+		for _, tr := range trs {
+			_ = tr.Close()
 		}
 		out, _ := json.Marshal(BenchResult{
 			Mode:   *mode,

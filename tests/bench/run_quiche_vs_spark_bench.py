@@ -164,6 +164,11 @@ def setup_pki_and_assets(tmp: Path) -> dict:
     base_props = re.sub(r"^drain_period_ms.*", "drain_period_ms = 20", base_props, flags=re.MULTILINE)
     props.write_text(base_props)
 
+    props_high = tmp / "bench_high.properties"
+    high_props = re.sub(r"^max_connections=.*", "max_connections=18432", base_props, flags=re.MULTILINE)
+    high_props = re.sub(r"^idle_timeout_ms=.*", "idle_timeout_ms=90000", high_props, flags=re.MULTILINE)
+    props_high.write_text(high_props)
+
     return {
         "srv_root": str(tmp / "srv_root.pem"),
         "srv_fullchain": str(tmp / "srv_fullchain.pem"),
@@ -173,6 +178,7 @@ def setup_pki_and_assets(tmp: Path) -> dict:
         "cli_key": str(tmp / "cli_leaf.key"),
         "www": str(www),
         "props": str(props),
+        "props_high": str(props_high),
     }
 
 
@@ -214,12 +220,13 @@ def run_one_case(engine: str, workers: int, workload: dict, env_files: dict, tmp
     srv_log = tmp / f"{engine}_{workers}w_{workload['name']}.log"
 
     if engine == "sparquic":
+        cfg_file = env_files["props_high"] if workload["conns"] > 2500 else env_files["props"]
         cmd = [
             str(SPARK_BIN),
             "--workers", str(workers),
             "--cert", env_files["srv_fullchain"],
             "--key", env_files["srv_key"],
-            "--config", env_files["props"],
+            "--config", cfg_file,
             "--port", str(port),
         ]
         if sys.platform.startswith("linux") and workers > 1:
@@ -275,16 +282,18 @@ def run_one_case(engine: str, workers: int, workload: dict, env_files: dict, tmp
             "-ready-file", str(ready_f),
             "-stop-file", str(stop_f),
         ]
+        if workload["conns"] > 2500:
+            lg_cmd += ["-sockets", "256"]
         lg_proc = subprocess.Popen(lg_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        deadline = time.time() + 60.0
+        deadline = time.time() + (180.0 if workload["conns"] > 2500 else 60.0)
         while not ready_f.exists() and time.time() < deadline:
             if lg_proc.poll() is not None:
                 break
             time.sleep(0.05)
-        time.sleep(0.15)
+        time.sleep(0.20)
         active_mem = sample_memory_kib(proc.pid)
         stop_f.write_text("stop")
-        lg_out, lg_err = lg_proc.communicate(timeout=30)
+        lg_out, lg_err = lg_proc.communicate(timeout=90 if workload["conns"] > 2500 else 30)
         if lg_proc.returncode != 0:
             srv_tail = srv_log.read_text(errors="replace")[-1500:] if srv_log.exists() else ""
             os.kill(proc.pid, signal.SIGKILL)
@@ -394,16 +403,16 @@ def build_markdown_report(results: list, workers_filter: int = 4) -> str:
         if not sp or not qu:
             continue
         if sp["mode"] == "hold_conns":
-            sp_mem = sp["active_rss_mib"]
-            qu_mem = qu["active_rss_mib"]
+            sp_mem = sp["peak_phys_mib"] if sp["peak_phys_mib"] > 0 else sp["active_rss_mib"]
+            qu_mem = qu["peak_phys_mib"] if qu["peak_phys_mib"] > 0 else qu["active_rss_mib"]
             win = "**Sparquic**" if sp_mem <= qu_mem else "**Cloudflare `quiche`**"
             if sp_mem <= qu_mem:
                 sparquic_wins += 1
             else:
                 quiche_wins += 1
             lines.append(
-                f"| `{wl_name}` (Active RSS) | `{sp_mem:.1f} MiB` (`{sp['peak_phys_mib']:.1f} peak`) | "
-                f"`{qu_mem:.1f} MiB` (`{qu['peak_phys_mib']:.1f} peak`) | "
+                f"| `{wl_name}` (Peak Phys) | `{sp_mem:.1f} MiB` (`{sp['active_rss_mib']:.1f} RSS`) | "
+                f"`{qu_mem:.1f} MiB` (`{qu['active_rss_mib']:.1f} RSS`) | "
                 f"`{sp['wall_ms']:.0f} ms` | `{qu['wall_ms']:.0f} ms` | — | — | {win} |"
             )
             continue
@@ -448,8 +457,10 @@ def build_markdown_report(results: list, workers_filter: int = 4) -> str:
             c = max(1, sp["ops"])
             sp_d = ((sp["active_rss_mib"] - sp["idle_rss_mib"]) * 1024.0) / c
             qu_d = ((qu["active_rss_mib"] - qu["idle_rss_mib"]) * 1024.0) / max(1, qu["ops"])
-            ratio = qu["active_rss_mib"] / max(sp["active_rss_mib"], 0.1)
-            adv = f"**Sparquic {ratio:.2f}x less RSS**" if sp["active_rss_mib"] <= qu["active_rss_mib"] else f"`quiche` {1.0/max(ratio,0.01):.2f}x less RSS"
+            sp_phys = sp["peak_phys_mib"] if sp["peak_phys_mib"] > 0 else sp["active_rss_mib"]
+            qu_phys = qu["peak_phys_mib"] if qu["peak_phys_mib"] > 0 else qu["active_rss_mib"]
+            ratio = qu_phys / max(sp_phys, 0.1)
+            adv = f"**Sparquic {ratio:.2f}x less Peak RAM**" if sp_phys <= qu_phys else f"`quiche` {1.0/max(ratio,0.01):.2f}x less Peak RAM"
             lines.append(
                 f"| `{c:,}` | `{sp['idle_rss_mib']:.1f} → {sp['active_rss_mib']:.1f} MiB` (`{sp_d:.1f} KiB`) | "
                 f"`{qu['idle_rss_mib']:.1f} → {qu['active_rss_mib']:.1f} MiB` (`{qu_d:.1f} KiB`) | "
@@ -465,7 +476,8 @@ def main():
     ap = argparse.ArgumentParser(description="Sparquic vs Cloudflare quiche head-to-head benchmark")
     ap.add_argument("--smoke", action="store_true", help="Quick smoke benchmark")
     ap.add_argument("--ci", action="store_true", help="CI-sized benchmark with high-connection RSS scaling (4 workers)")
-    ap.add_argument("--high-conn", action="store_true", help="Dedicated 250..6000 active connection RSS scaling sweep (4 workers)")
+    ap.add_argument("--high-conn", action="store_true", help="Dedicated 250..65,536 active connection RSS scaling sweep (4 workers)")
+    ap.add_argument("--65k", dest="scale_65k", action="store_true", help="Dedicated 16k, 32k, 65,536 active connection RSS benchmark (4 workers)")
     ap.add_argument("--json-out", default=str(RESULTS_JSON), help="Path for JSON output")
     ap.add_argument("--markdown-out", default="", help="Optional path for Markdown table + winner summary")
     args = ap.parse_args()
@@ -478,10 +490,16 @@ def main():
             {"name": "W4_H3_Healthz", "mode": "h3_healthz", "conns": 8, "ops": 20},
         ]
         configs = [("sparquic", 4), ("quiche", 4)]
+    elif args.scale_65k:
+        workloads = [
+            {"name": f"Hold_{c}_Connections", "mode": "hold_conns", "conns": c, "ops": 1}
+            for c in (16384, 32768, 65536)
+        ]
+        configs = [("sparquic", 4), ("quiche", 4)]
     elif args.high_conn:
         workloads = [
             {"name": f"Hold_{c}_Connections", "mode": "hold_conns", "conns": c, "ops": 1}
-            for c in (250, 500, 1000, 2000, 4000, 6000)
+            for c in (250, 1000, 4000, 16384, 32768, 65536)
         ]
         configs = [("sparquic", 4), ("quiche", 4)]
     elif args.ci:

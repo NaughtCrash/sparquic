@@ -8,7 +8,7 @@ with Sparquic.Server_Engine; use Sparquic.Server_Engine;
 --  100% task-exclusive ownership across Worker 1 (Main) and Workers 2..4 with zero locks:
 --    * Stream_Buf_Pool payloads : 4 x 25.0625 MiB = 100.25 MiB
 --    * HS_Pool_State            : 4 x 1,024 in-flight handshake/retransmit slots (~96 MiB)
---    * Conns_1..4               : 4 x 16,384 = 65,536 max QUIC_Connection slots (ZFOD .bss)
+--    * Conns_1..4               : 4 x 18,432 = 73,728 max QUIC_Connection slots (ZFOD .bss)
 --
 --  Ownership model (checked by GNATprove flow analysis via Global contracts, not by
 --  contracts in this package):
