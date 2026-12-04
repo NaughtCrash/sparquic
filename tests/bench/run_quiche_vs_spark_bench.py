@@ -165,7 +165,7 @@ def setup_pki_and_assets(tmp: Path) -> dict:
     props.write_text(base_props)
 
     props_high = tmp / "bench_high.properties"
-    high_props = re.sub(r"^max_connections=.*", "max_connections=18432", base_props, flags=re.MULTILINE)
+    high_props = re.sub(r"^max_connections=.*", "max_connections=16896", base_props, flags=re.MULTILINE)
     high_props = re.sub(r"^idle_timeout_ms=.*", "idle_timeout_ms=90000", high_props, flags=re.MULTILINE)
     props_high.write_text(high_props)
 
