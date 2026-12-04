@@ -201,18 +201,18 @@ def ensure_binaries_built() -> None:
             cwd=str(ROOT / "tests" / "interop" / "go_quic_client"),
             check=True,
         )
-    if not QUICHE_BIN.exists():
-        cargo_env = os.environ.copy()
-        if sys.platform == "darwin":
-            # Ensure BoringSSL CMake uses Apple Clang rather than Alire's Ada-only gnat_native gcc/c++
-            cargo_env.setdefault("CC", "/usr/bin/cc")
-            cargo_env.setdefault("CXX", "/usr/bin/c++")
-        subprocess.run(
-            ["cargo", "build", "--release"],
-            cwd=str(ROOT / "tests" / "bench" / "quiche_bench_server"),
-            env=cargo_env,
-            check=True,
-        )
+    cargo_env = os.environ.copy()
+    if sys.platform == "darwin":
+        # BoringSSL needs a C/C++ compiler even when Alire's Ada toolchain is on PATH.
+        cargo_env.setdefault("CC", "/usr/bin/cc")
+        cargo_env.setdefault("CXX", "/usr/bin/c++")
+    # Cargo checks source freshness even when CI restores the target directory.
+    subprocess.run(
+        ["cargo", "build", "--release", "--locked"],
+        cwd=str(ROOT / "tests" / "bench" / "quiche_bench_server"),
+        env=cargo_env,
+        check=True,
+    )
 
 
 def run_one_case(engine: str, workers: int, workload: dict, env_files: dict, tmp: Path) -> dict:

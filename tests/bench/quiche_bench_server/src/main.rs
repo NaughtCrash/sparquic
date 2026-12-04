@@ -361,7 +361,6 @@ fn handle_h3_headers(
     client: &mut Client,
     stream_id: u64,
     headers: &[quiche::h3::Header],
-    has_body: bool,
     www_dir: &Option<PathBuf>,
 ) {
     let mut method = b"GET".as_slice();
@@ -384,7 +383,6 @@ fn handle_h3_headers(
         return;
     }
     if method == b"POST" || method == b"PUT" {
-        let _ = has_body;
         client.h3_post_bodies.insert(stream_id, Vec::new());
         return;
     }
@@ -631,8 +629,9 @@ impl ShardEngine {
                 loop {
                     let h3 = client.http3_conn.as_mut().unwrap();
                     match h3.poll(&mut client.conn) {
-                        Ok((sid, quiche::h3::Event::Headers { list, more_frames })) => {
-                            handle_h3_headers(client, sid, &list, more_frames, &self.opts.www_dir);
+                        Ok((sid, quiche::h3::Event::Headers { list, .. })) => {
+                            // A delayed stream FIN can set more_frames on a bodyless GET.
+                            handle_h3_headers(client, sid, &list, &self.opts.www_dir);
                         }
                         Ok((sid, quiche::h3::Event::Data)) => {
                             let h3 = client.http3_conn.as_mut().unwrap();

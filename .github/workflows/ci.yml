@@ -503,7 +503,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             tests/bench/quiche_bench_server/target
-          key: cargo-quiche-${{ runner.os }}-${{ hashFiles('tests/bench/quiche_bench_server/Cargo.lock') }}
+          key: cargo-quiche-${{ runner.os }}-${{ hashFiles('tests/bench/quiche_bench_server/Cargo.lock') }}-${{ hashFiles('tests/bench/quiche_bench_server/Cargo.toml', 'tests/bench/quiche_bench_server/src/**/*.rs') }}
 
       - name: Setup Alire & GNAT 14 (Linux)
         if: runner.os == 'Linux'
