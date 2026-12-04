@@ -303,8 +303,13 @@ def run_one_case(engine: str, workers: int, workload: dict, env_files: dict, tmp
         lg_data = json.loads(lg_out.strip().splitlines()[-1])
     else:
         warm_cmd = base_lg + ["-mode", workload["mode"], "-conns", "4", "-ops", "4"]
-        warm_res = subprocess.run(warm_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-        if warm_res.returncode != 0:
+        check_response_before_fin = engine == "quiche" and workload["mode"] == "h3_static_128k"
+        if check_response_before_fin:
+            warm_cmd.append("-h3-response-before-fin")
+        warm_res = subprocess.run(warm_cmd, capture_output=True, text=True)
+        if warm_res.returncode != 0 or (
+            check_response_before_fin and json.loads(warm_res.stdout)["errors"] != 0
+        ):
             srv_tail = srv_log.read_text(errors="replace")[-1500:] if srv_log.exists() else ""
             os.kill(proc.pid, signal.SIGKILL)
             os.wait4(proc.pid, 0)

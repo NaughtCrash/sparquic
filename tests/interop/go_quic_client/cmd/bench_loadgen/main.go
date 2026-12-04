@@ -152,10 +152,15 @@ func main() {
 	cliKeyPath := flag.String("key", "", "optional client key PEM")
 	conns := flag.Int("conns", 32, "concurrency / persistent connections")
 	opsPerConn := flag.Int("ops", 500, "operations per worker/connection")
+	h3ResponseBeforeFIN := flag.Bool("h3-response-before-fin", false, "require HTTP/3 response bytes before closing the request stream")
 	sockets := flag.Int("sockets", 0, "optional multiplexed client UDP sockets for hold_conns (0 = 1 UDP socket/conn)")
 	holdReadyFile := flag.String("ready-file", "", "ready marker file for hold_conns")
 	holdStopFile := flag.String("stop-file", "", "stop marker file for hold_conns")
 	flag.Parse()
+	if *h3ResponseBeforeFIN && *mode != "h3_static_128k" {
+		fmt.Fprintln(os.Stderr, "-h3-response-before-fin requires h3_static_128k")
+		os.Exit(2)
+	}
 
 	caPEM, err := os.ReadFile(*caPath)
 	if err != nil {
@@ -475,6 +480,21 @@ func main() {
 									}
 									continue
 								}
+								var prefix []byte
+								if *h3ResponseBeforeFIN {
+									_ = s.SetReadDeadline(time.Now().Add(8 * time.Second))
+									var first [1]byte
+									if _, err := io.ReadFull(s, first[:]); err != nil {
+										s.CancelRead(0)
+										s.CancelWrite(0)
+										cancel()
+										if errOps.Add(1) == 1 {
+											fmt.Fprintf(os.Stderr, "[bench_loadgen %s] no response before request FIN: %v\n", *mode, err)
+										}
+										continue
+									}
+									prefix = first[:]
+								}
 								_ = s.Close()
 								raw, rErr := io.ReadAll(s)
 								cancel()
@@ -483,6 +503,9 @@ func main() {
 										fmt.Fprintf(os.Stderr, "[bench_loadgen %s] ReadAll err: %v\n", *mode, rErr)
 									}
 									continue
+								}
+								if len(prefix) != 0 {
+									raw = append(prefix, raw...)
 								}
 								dLen, dErr := decodeH3DataLen(raw)
 								if dErr != nil || dLen != wantH3Bytes {

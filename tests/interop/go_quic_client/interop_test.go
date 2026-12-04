@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
@@ -360,13 +361,16 @@ func TestMultiPacketLargeStreamEchoIPv4(t *testing.T) {
 	}
 }
 
-// reorderDropPacketConn simulates a lossy & packet-reordering WAN link on 1-RTT Short Header traffic:
-//   - Reorders client->server 1-RTT packet #2 ahead of packet #1 (testing server OOO STREAM reassembly & SACK)
-//   - Drops server->client 1-RTT packet #2 once (testing server fresh-PN SACK/PTO retransmission!)
+// reorderDropPacketConn applies one bounded set of faults to established QUIC traffic.
 type reorderDropPacketConn struct {
 	net.PacketConn
+	reorderAt    int64
+	dropAt       int64
+	reorderDelay time.Duration
 	txShortCount atomic.Int64
 	rxShortCount atomic.Int64
+	reordered    atomic.Bool
+	dropped      atomic.Bool
 	mu           sync.Mutex
 	heldBuf      []byte
 	heldAddr     net.Addr
@@ -375,24 +379,32 @@ type reorderDropPacketConn struct {
 func (c *reorderDropPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	if len(p) > 0 && (p[0]&0x80) == 0 {
 		n := c.txShortCount.Add(1)
-		if n == 2 {
+		if n == c.reorderAt {
 			c.mu.Lock()
 			c.heldBuf = append([]byte(nil), p...)
 			c.heldAddr = addr
 			c.mu.Unlock()
 			return len(p), nil
 		}
-		if n == 3 {
-			// Send packet #3 FIRST, then flush held packet #2 out-of-order!
-			_, err := c.PacketConn.WriteTo(p, addr)
+		if n == c.reorderAt+1 {
+			if _, err := c.PacketConn.WriteTo(p, addr); err != nil {
+				return 0, err
+			}
 			c.mu.Lock()
 			hb, ha := c.heldBuf, c.heldAddr
 			c.heldBuf = nil
 			c.mu.Unlock()
 			if hb != nil {
-				_, _ = c.PacketConn.WriteTo(hb, ha)
+				time.Sleep(c.reorderDelay)
+				if _, err := c.PacketConn.WriteTo(hb, ha); err != nil {
+					return 0, err
+				}
+				if _, err := c.PacketConn.WriteTo(hb, ha); err != nil {
+					return 0, err
+				}
+				c.reordered.Store(true)
 			}
-			return len(p), err
+			return len(p), nil
 		}
 	}
 	return c.PacketConn.WriteTo(p, addr)
@@ -406,8 +418,8 @@ func (c *reorderDropPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 		}
 		if n > 0 && (p[0]&0x80) == 0 {
 			cnt := c.rxShortCount.Add(1)
-			if cnt == 2 {
-				// Drop one server 1-RTT packet to force SPARK fresh-PN retransmission!
+			if cnt == c.dropAt {
+				c.dropped.Store(true)
 				continue
 			}
 		}
@@ -416,11 +428,26 @@ func (c *reorderDropPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 }
 
 func TestLossyAndReorderedUDPInteropIPv4(t *testing.T) {
+	for _, seed := range []uint64{17, 41, 103} {
+		t.Run(fmt.Sprintf("seed_%d", seed), func(t *testing.T) {
+			checkSeededPacketFaults(t, seed)
+		})
+	}
+}
+
+func checkSeededPacketFaults(t *testing.T, seed uint64) {
 	udpConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
 	if err != nil {
 		t.Fatalf("ListenUDP: %v", err)
 	}
-	wrapped := &reorderDropPacketConn{PacketConn: udpConn}
+	defer udpConn.Close()
+	rng := rand.New(rand.NewPCG(seed, 0))
+	wrapped := &reorderDropPacketConn{
+		PacketConn:   udpConn,
+		reorderAt:    2 + rng.Int64N(3),
+		dropAt:       2 + rng.Int64N(3),
+		reorderDelay: time.Duration(1+rng.IntN(4)) * time.Millisecond,
+	}
 	tr := &quic.Transport{Conn: wrapped}
 	defer tr.Close()
 
@@ -437,15 +464,25 @@ func TestLossyAndReorderedUDPInteropIPv4(t *testing.T) {
 	}
 	defer conn.CloseWithError(0, "done")
 
-	// 3200B spans 3 QUIC STREAM packets -> triggers TX reorder (#3 before #2) AND RX drop (#2)!
-	msg := make([]byte, 3200)
+	msg := make([]byte, 8192)
 	for i := range msg {
 		msg[i] = byte('0' + (i % 10))
 	}
 	got := roundTripStream(t, conn, msg)
 	want := append([]byte(echoPrefix), msg...)
 	if !bytes.Equal(got, want) {
-		t.Fatalf("lossy/reordered 3200B stream mismatch: got len=%d, want len=%d", len(got), len(want))
+		t.Fatalf("lossy/reordered stream mismatch: got len=%d, want len=%d", len(got), len(want))
+	}
+	if !wrapped.reordered.Load() || !wrapped.dropped.Load() {
+		t.Fatalf("seed did not exercise both directions: reordered=%t dropped=%t", wrapped.reordered.Load(), wrapped.dropped.Load())
+	}
+	if err := conn.CloseWithError(0, "fault check complete"); err != nil {
+		t.Fatal(err)
+	}
+	recovered := dialSpark(t, serverAddrV4())
+	defer recovered.CloseWithError(0, "recovery complete")
+	if got := roundTripStream(t, recovered, []byte("recovered")); string(got) != echoPrefix+"recovered" {
+		t.Fatalf("new connection after packet faults returned %q", got)
 	}
 }
 
