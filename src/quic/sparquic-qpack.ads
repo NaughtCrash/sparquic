@@ -14,6 +14,10 @@ package Sparquic.QPACK is
    Max_Header_Val_Len     : constant := 4_096;
    Max_Header_Count       : constant := 32;
    Max_Summary_Val_Len    : constant := 2_048;
+   --  RFC 9110 §4.1 recommends supporting request-targets of at least 8,000 octets.
+   --  Accepted :path values up to Max_Path_Len are preserved byte-exactly; longer
+   --  well-formed values are reported explicitly (Path_Too_Long -> 414), never shortened.
+   Max_Path_Len           : constant := 8_192;
 
    subtype Header_Name_Len is Natural range 0 .. Max_Header_Name_Len;
    subtype Header_Val_Len  is Natural range 0 .. Max_Header_Val_Len;
@@ -21,6 +25,8 @@ package Sparquic.QPACK is
    subtype Header_Name_Buf is Byte_Array (1 .. Max_Header_Name_Len);
    subtype Header_Val_Buf  is Byte_Array (1 .. Max_Header_Val_Len);
    subtype Summary_Val_Buf is Byte_Array (1 .. Max_Summary_Val_Len);
+   subtype Path_Val_Len    is Natural range 0 .. Max_Path_Len;
+   subtype Path_Val_Buf    is Byte_Array (1 .. Max_Path_Len);
    subtype Header_Index    is Positive range 1 .. Max_Header_Count;
    subtype Header_Count    is Natural  range 0 .. Max_Header_Count;
    subtype Prefix_Bits     is Positive range 1 .. 8;
@@ -220,8 +226,8 @@ package Sparquic.QPACK is
       Method         : Header_Name_Buf := [others => 0];
       Method_Len     : Header_Name_Len := 0;
       Has_Path       : Boolean         := False;
-      Path           : Summary_Val_Buf := [others => 0];
-      Path_Len       : Summary_Val_Len := 0;
+      Path           : Path_Val_Buf    := [others => 0];
+      Path_Len       : Path_Val_Len    := 0;
       Has_Scheme     : Boolean         := False;
       Scheme_Len     : Header_Name_Len := 0;
       Has_Authority  : Boolean         := False;
@@ -258,6 +264,18 @@ package Sparquic.QPACK is
        and then Host_Len <= Host'Length;
 
    Empty_Request_Summary : constant Request_Header_Summary := (others => <>);
+
+   procedure Decode_Request_Field_Section_Ex
+     (Buf           : Byte_Array;
+      Result        : out Request_Header_Summary;
+      Path_Too_Long : out Boolean;
+      Status        : out Status_Code)
+   with
+     Global => null,
+     Pre    => Buf'Last < Positive'Last,
+     Post   => (Status in Ok | Invalid_Header | Buffer_Too_Small)
+       and then (if Status = Buffer_Too_Small then Result = Empty_Request_Summary)
+       and then (if Path_Too_Long then Status = Buffer_Too_Small);
 
    procedure Decode_Request_Field_Section
      (Buf     : Byte_Array;

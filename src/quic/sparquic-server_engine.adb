@@ -538,7 +538,7 @@ is
        and then Is_Valid_Pool (Pool)
        and then (Conn.State = QUIC_Established or else Conn.State = QUIC_Handshake)
        and then Content_Type'Length in 1 .. 64
-       and then Body_Bytes'Length <= Max_Datagram_Size,
+       and then Body_Bytes'Length <= Stream_Buffer_Size,
      Post => Conn.Active
        and then Is_Valid_Pool (Pool)
        and then Conn.State = Conn'Old.State
@@ -1176,6 +1176,7 @@ is
 
             if not Chunk.Is_Fin
               and then not Req.Header_Too_Large
+              and then not Req.URI_Too_Long
               and then not Req.Bad_Headers
               and then Total_In_Len <= Max_H3_Frag_Bytes - Max_Datagram_Size
               and then Req.Init_Body_Len <= 1100
@@ -1243,6 +1244,7 @@ is
 
             if not Chunk.Is_Fin
               and then not Req.Header_Too_Large
+              and then not Req.URI_Too_Long
               and then not Req.Bad_Headers
               and then Total_In_Len <= Max_H3_Frag_Bytes - Max_Datagram_Size
               and then Req.Init_Body_Len <= 1100
@@ -1253,7 +1255,9 @@ is
                return;
             end if;
 
-            if Chunk.Is_Fin or else Req.Header_Too_Large or else Req.Bad_Headers then
+            if Chunk.Is_Fin or else Req.Header_Too_Large or else Req.URI_Too_Long
+              or else Req.Bad_Headers
+            then
                Free_H3_Frag_Slot (Frag_Pool, H_St.Frag_Slot);
             else
                Consume_H3_Frag (Frag_Pool, H_St.Frag_Slot, Req.Consumed_Bytes);
@@ -1280,6 +1284,30 @@ is
                Send_H3_Small_Response
                  (Conn, Pool, M, Chunk.Stream_ID, 431,
                   "text/plain;charset=utf-8", Req.Is_Head, Too_Large_Msg);
+               H_St.Responded := True;
+               H_St.Mode      := 3;
+               Ensure_Valid_Manager (Conn.Streams);
+               Set_H3_Stream_State (Conn.Streams, Chunk.Stream_ID, H_St);
+               return;
+            end;
+         end if;
+
+         --  RFC 9110 §15.5.15: well-formed request-target longer than Max_H3_Path_Len.
+         --  Rejected explicitly; the path is never shortened before routing.
+         if Req.URI_Too_Long then
+            declare
+               URI_Msg : constant Byte_Array (1 .. 17) :=
+                 [Character'Pos ('4'), Character'Pos ('1'), Character'Pos ('4'),
+                  Character'Pos (' '), Character'Pos ('U'), Character'Pos ('R'),
+                  Character'Pos ('I'), Character'Pos (' '), Character'Pos ('T'),
+                  Character'Pos ('o'), Character'Pos ('o'), Character'Pos (' '),
+                  Character'Pos ('L'), Character'Pos ('o'), Character'Pos ('n'),
+                  Character'Pos ('g'), 10];
+            begin
+               Free_H3_Frag_Slot (Frag_Pool, H_St.Frag_Slot);
+               Send_H3_Small_Response
+                 (Conn, Pool, M, Chunk.Stream_ID, 414,
+                  "text/plain;charset=utf-8", Req.Is_Head, URI_Msg);
                H_St.Responded := True;
                H_St.Mode      := 3;
                Ensure_Valid_Manager (Conn.Streams);
@@ -1577,7 +1605,7 @@ is
                   Req.Is_Head, Body_Scratch (1 .. Req.Init_Body_Len));
             else
                declare
-                  Echo_B : Byte_Array (1 .. 264) := [others => 0];
+                  Echo_B : Byte_Array (1 .. 6 + Max_H3_Path_Len) := [others => 0];
                   Echo_L : constant Natural := 6 + Req.Path_Len;
                begin
                   Echo_B (1) := Character'Pos ('E');
@@ -1587,7 +1615,7 @@ is
                   Echo_B (5) := Character'Pos (':');
                   Echo_B (6) := Character'Pos (' ');
                   for K in 1 .. Req.Path_Len loop
-                     pragma Loop_Invariant (Req.Path_Len <= 256);
+                     pragma Loop_Invariant (Req.Path_Len <= Max_H3_Path_Len);
                      Echo_B (6 + K) := Req.Path (K);
                   end loop;
                   Send_H3_Small_Response

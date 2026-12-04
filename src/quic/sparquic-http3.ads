@@ -70,6 +70,13 @@ package Sparquic.HTTP3 is
    H3_Max_Field_Section_Size : constant := 16_384;
    H3_Max_Stream_Accum_Size  : constant := 18_432;
 
+   --  RFC 9110 §4.1 / §15.5.15: request-targets up to Max_H3_Path_Len octets are routed
+   --  byte-exactly; longer well-formed :path values are rejected with 414 (URI_Too_Long),
+   --  never shortened.  Must equal Sparquic.QPACK.Max_Path_Len (checked in the body).
+   Max_H3_Path_Len : constant := 8_192;
+   subtype H3_Path_Len is Natural range 0 .. Max_H3_Path_Len;
+   subtype H3_Path_Buf is Byte_Array (1 .. Max_H3_Path_Len);
+
    type H3_Settings is record
       QPACK_Max_Table_Capacity : VarInt_Value := 0;
       Max_Field_Section_Size   : VarInt_Value := H3_Max_Field_Section_Size;
@@ -270,6 +277,7 @@ package Sparquic.HTTP3 is
       Valid              : Boolean               := False;
       Bad_Headers        : Boolean               := False;
       Header_Too_Large   : Boolean               := False;
+      URI_Too_Long       : Boolean               := False;
       Proto_Error        : U64                   := 0;
       Is_Head            : Boolean               := False;
       Is_Post_Put        : Boolean               := False;
@@ -278,8 +286,8 @@ package Sparquic.HTTP3 is
       Total_Data_Bytes   : U64                   := 0;
       Saw_Trailers       : Boolean               := False;
       Consumed_Bytes     : Natural               := 0;
-      Path               : Byte_Array (1 .. 256) := [others => 0];
-      Path_Len           : Natural               := 0;
+      Path               : H3_Path_Buf           := [others => 0];
+      Path_Len           : H3_Path_Len           := 0;
       Prio               : H3_Priority           := Default_H3_Priority;
       Init_Body          : Datagram_Buffer       := [others => 0];
       Init_Body_Len      : Natural               := 0;
@@ -292,16 +300,19 @@ package Sparquic.HTTP3 is
    with
      Global => null,
      Pre    => Req_Bytes'First = 1 and then Req_Bytes'Length <= H3_Max_Stream_Accum_Size,
-     Post   => Info.Path_Len <= 256
+     Post   => Info.Path_Len <= Max_H3_Path_Len
        and then Info.Init_Body_Len <= Max_Datagram_Size
        and then Info.Consumed_Bytes <= Req_Bytes'Length
        and then (if Info.Header_Too_Large then Info.Valid and then Info.Proto_Error = 0)
+       and then (if Info.URI_Too_Long then
+                   Info.Valid and then Info.Proto_Error = 0 and then not Info.Header_Too_Large)
        and then (if Info.Proto_Error /= 0 then not Info.Valid);
 
    type H3_Fast_Request_Info is record
       Valid              : Boolean               := False;
       Bad_Headers        : Boolean               := False;
       Header_Too_Large   : Boolean               := False;
+      URI_Too_Long       : Boolean               := False;
       Proto_Error        : U64                   := 0;
       Is_Head            : Boolean               := False;
       Is_Post_Put        : Boolean               := False;
@@ -310,8 +321,8 @@ package Sparquic.HTTP3 is
       Total_Data_Bytes   : U64                   := 0;
       Saw_Trailers       : Boolean               := False;
       Consumed_Bytes     : Natural               := 0;
-      Path               : Byte_Array (1 .. 256) := [others => 0];
-      Path_Len           : Natural               := 0;
+      Path               : H3_Path_Buf           := [others => 0];
+      Path_Len           : H3_Path_Len           := 0;
       Prio               : H3_Priority           := Default_H3_Priority;
       Init_Body_Len      : Natural               := 0;
       Rem_Data_Bytes     : U64                   := 0;
@@ -324,12 +335,15 @@ package Sparquic.HTTP3 is
    with
      Global => null,
      Pre    => Req_Bytes'First = 1 and then Req_Bytes'Length <= H3_Max_Stream_Accum_Size,
-     Post   => Info.Path_Len <= 256
+     Post   => Info.Path_Len <= Max_H3_Path_Len
        and then Info.Init_Body_Len <= Max_Datagram_Size
        and then Info.Consumed_Bytes <= Req_Bytes'Length
-       --  An oversized-but-valid header block is reported as a resource rejection,
-       --  never as a protocol error; any protocol error invalidates the request.
+       --  An oversized-but-valid header block or request-target is reported as a
+       --  resource rejection (431 / 414), never as a protocol error and never by
+       --  shortening the path; any protocol error invalidates the request.
        and then (if Info.Header_Too_Large then Info.Valid and then Info.Proto_Error = 0)
+       and then (if Info.URI_Too_Long then
+                   Info.Valid and then Info.Proto_Error = 0 and then not Info.Header_Too_Large)
        and then (if Info.Proto_Error /= 0 then not Info.Valid);
 
    procedure Parse_H3_Body_Chunk

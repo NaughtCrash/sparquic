@@ -25,6 +25,8 @@ with System;
 
 package body Test_HTTP3_QPACK is
 
+   type Positive_List is array (Positive range <>) of Positive;
+
    Shared_Pool : Stream_Buf_Pool;
 
    function Str_Eq (Buf : Byte_Array; Len : Natural; Expected : String) return Boolean is
@@ -1557,6 +1559,180 @@ package body Test_HTTP3_QPACK is
                    and then St_Q = Ok
                    and then Dec_431.Has_Status
                    and then Dec_431.Status_Code = 431);
+         end;
+
+         --  16. RFC 9110 §4.1 / §15.5.15: :path is preserved byte-exactly up to Max_H3_Path_Len
+         --      (no 256-byte truncation) and longer well-formed targets are rejected with 414.
+         declare
+            function Path_Byte (K : Positive) return Byte is
+              (if K = 1 then Character'Pos ('/')
+               else Byte (Character'Pos ('a') + (K * 7) mod 26));
+
+            procedure Build_Path_Req
+              (Path_L   : Positive;
+               Lit_Name : Boolean;
+               Q        : out Byte_Array;
+               Q_Len    : out Natural)
+            is
+               Pos   : Positive := 16;
+               W_Int : Natural;
+               St_I  : Status_Code;
+            begin
+               Q := [others => 0];
+               Q (1 .. 15) :=
+                 [16#00#, 16#00#, 16#D1#, 16#D7#,
+                  16#50#, 16#09#, Character'Pos ('l'), Character'Pos ('o'),
+                  Character'Pos ('c'), Character'Pos ('a'), Character'Pos ('l'),
+                  Character'Pos ('h'), Character'Pos ('o'), Character'Pos ('s'),
+                  Character'Pos ('t')];
+               if Lit_Name then
+                  --  Literal field line with literal name ":path" (001 N H=0 len=5)
+                  Q (Pos .. Pos + 5) :=
+                    [16#25#, Character'Pos (':'), Character'Pos ('p'),
+                     Character'Pos ('a'), Character'Pos ('t'), Character'Pos ('h')];
+                  Pos := Pos + 6;
+               else
+                  Q (Pos) := 16#51#;  --  literal with static name ref 1 (:path)
+                  Pos := Pos + 1;
+               end if;
+               Encode_Prefixed_Int (U64 (Path_L), 7, 16#00#, Q, Pos, W_Int, St_I);
+               Pos := Pos + W_Int;
+               for K in 1 .. Path_L loop
+                  Q (Pos + K - 1) := Path_Byte (K);
+               end loop;
+               Q_Len := Pos + Path_L - 1;
+            end Build_Path_Req;
+
+            Q_P      : Byte_Array (1 .. 18_000);
+            Q_PL     : Natural;
+            F_P      : Byte_Array (1 .. 18_432);
+            F_PW     : Natural;
+            St_P     : Status_Code;
+            Fast_P   : H3_Fast_Request_Info;
+            Start_P  : H3_Request_Start_Info;
+            Scr_P    : Datagram_Buffer := [others => 0];
+            Prio_P   : H3_Priority;
+            Resp_P   : Byte_Array (1 .. 1500);
+            RLen_P   : Natural;
+            Ok_P     : Boolean;
+            Sum_P    : Request_Header_Summary;
+            PTL_P    : Boolean;
+
+            function Exact_Path (Info_Path : Byte_Array; Info_Len : Natural; L : Positive)
+              return Boolean
+            is
+            begin
+               if Info_Len /= L then
+                  return False;
+               end if;
+               for K in 1 .. L loop
+                  if Info_Path (Info_Path'First + K - 1) /= Path_Byte (K) then
+                     return False;
+                  end if;
+               end loop;
+               return True;
+            end Exact_Path;
+
+            function Accepts_Exact (L : Positive; Lit : Boolean) return Boolean is
+            begin
+               Build_Path_Req (L, Lit, Q_P, Q_PL);
+               Encode_H3_Frame (H3_Frame_Headers, Q_P (1 .. Q_PL), F_P, F_PW, St_P);
+               if St_P /= Ok then
+                  return False;
+               end if;
+               Inspect_H3_Request_Fast (F_P (1 .. F_PW), Fast_P, Scr_P);
+               Inspect_H3_Request_Start (F_P (1 .. F_PW), Start_P);
+               return Fast_P.Valid
+                 and then Fast_P.Proto_Error = 0
+                 and then not Fast_P.URI_Too_Long
+                 and then not Fast_P.Header_Too_Large
+                 and then Exact_Path (Fast_P.Path, Fast_P.Path_Len, L)
+                 and then Start_P.Valid
+                 and then not Start_P.URI_Too_Long
+                 and then Exact_Path (Start_P.Path, Start_P.Path_Len, L);
+            end Accepts_Exact;
+
+            function Rejects_414 (L : Positive; Lit : Boolean) return Boolean is
+               Hdr_R : H3_Frame_Header;
+               HC_R  : Natural;
+               Dec_R : Decoded_Headers;
+            begin
+               Build_Path_Req (L, Lit, Q_P, Q_PL);
+               Decode_Request_Field_Section_Ex (Q_P (1 .. Q_PL), Sum_P, PTL_P, St_P);
+               if St_P /= Buffer_Too_Small or else not PTL_P then
+                  return False;
+               end if;
+               Encode_H3_Frame (H3_Frame_Headers, Q_P (1 .. Q_PL), F_P, F_PW, St_P);
+               Inspect_H3_Request_Fast (F_P (1 .. F_PW), Fast_P, Scr_P);
+               Inspect_H3_Request_Start (F_P (1 .. F_PW), Start_P);
+               Handle_H3_Request (F_P (1 .. F_PW), Prio_P, Resp_P, RLen_P, Ok_P);
+               if not Ok_P then
+                  return False;
+               end if;
+               Decode_Frame_Header (Resp_P, 1, RLen_P, Hdr_R, HC_R, St_P);
+               Decode_Field_Section
+                 (Resp_P (1 + HC_R .. HC_R + Natural (Hdr_R.Payload_Len)), Dec_R, St_P);
+               return Fast_P.Valid
+                 and then Fast_P.URI_Too_Long
+                 and then not Fast_P.Header_Too_Large
+                 and then Fast_P.Proto_Error = 0
+                 and then Fast_P.Path_Len = 0
+                 and then Start_P.URI_Too_Long
+                 and then St_P = Ok
+                 and then Dec_R.Has_Status
+                 and then Dec_R.Status_Code = 414;
+            end Rejects_414;
+
+            All_Exact : Boolean := True;
+         begin
+            for L of Positive_List'(1, 255, 256, 257, 1_000, 4_096, 8_191, 8_192) loop
+               All_Exact := All_Exact and then Accepts_Exact (L, False)
+                                      and then Accepts_Exact (L, True);
+            end loop;
+            Check ("HTTP/3 :path of 1/255/256/257/1,000/4,096/8,191/8,192 bytes preserved byte-exactly"
+                   & " (static-name & literal-name QPACK)",
+                   All_Exact);
+
+            Check ("HTTP/3 well-formed 8,193B and 12,000B :path rejected with 414 (no truncation,"
+                   & " no protocol error)",
+                   Rejects_414 (8_193, False) and then Rejects_414 (8_193, True)
+                   and then Rejects_414 (12_000, False) and then Rejects_414 (12_000, True));
+
+            --  Malformed Huffman inside an over-long :path is still a QPACK error, not 414:
+            --  an all-ones payload embeds the EOS symbol, which RFC 7541 §5.2 makes invalid.
+            Build_Path_Req (8_193, False, Q_P, Q_PL);
+            Q_P (17) := Q_P (17) or 16#80#;  --  H bit on the 7-bit string length prefix
+            for K in Q_PL - 8_192 .. Q_PL loop
+               Q_P (K) := 16#FF#;
+            end loop;
+            Decode_Request_Field_Section_Ex (Q_P (1 .. Q_PL), Sum_P, PTL_P, St_P);
+            Check ("HTTP/3 malformed Huffman in over-long :path stays QPACK_DECOMPRESSION_FAILED",
+                   St_P = Invalid_Header and then not PTL_P);
+
+            --  Echo of a 257-byte path carries the complete path (previous defect: 256 bytes).
+            Build_Path_Req (257, False, Q_P, Q_PL);
+            Encode_H3_Frame (H3_Frame_Headers, Q_P (1 .. Q_PL), F_P, F_PW, St_P);
+            Handle_H3_Request (F_P (1 .. F_PW), Prio_P, Resp_P, RLen_P, Ok_P);
+            declare
+               Hdr_E : H3_Frame_Header;
+               HC_E  : Natural;
+               Hdr_D : H3_Frame_Header;
+               HC_D  : Natural;
+               D_Off : Natural;
+               Echo_Ok : Boolean := False;
+            begin
+               if Ok_P then
+                  Decode_Frame_Header (Resp_P, 1, RLen_P, Hdr_E, HC_E, St_P);
+                  D_Off := HC_E + Natural (Hdr_E.Payload_Len) + 1;
+                  Decode_Frame_Header (Resp_P, D_Off, RLen_P, Hdr_D, HC_D, St_P);
+                  Echo_Ok := St_P = Ok
+                    and then Hdr_D.Frame_Type = H3_Frame_Data
+                    and then Natural (Hdr_D.Payload_Len) = 6 + 257
+                    and then Exact_Path (Resp_P (D_Off + HC_D + 6 .. RLen_P), 257, 257);
+               end if;
+               Check ("HTTP/3 echo of 257B :path returns all 257 bytes (no 256B truncation)",
+                      Ok_P and then Echo_Ok);
+            end;
          end;
       end;
    end Run;

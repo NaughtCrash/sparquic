@@ -1763,10 +1763,11 @@ package body Sparquic.QPACK is
       end if;
    end Record_Summary_Header;
 
-   procedure Decode_Request_Field_Section
-     (Buf     : Byte_Array;
-      Result  : out Request_Header_Summary;
-      Status  : out Status_Code)
+   procedure Decode_Request_Field_Section_Ex
+     (Buf           : Byte_Array;
+      Result        : out Request_Header_Summary;
+      Path_Too_Long : out Boolean;
+      Status        : out Status_Code)
    is
       Pos           : Positive;
       RIC           : U64;
@@ -1786,6 +1787,7 @@ package body Sparquic.QPACK is
       F_Valid       : Boolean;
       Section_Bytes : Natural := 0;
       Too_Large     : Boolean := False;
+      URI_Too_Long  : Boolean := False;
 
       procedure Add_Field_Cost (N_Len : Natural; V_Len : Natural)
       with
@@ -1805,9 +1807,64 @@ package body Sparquic.QPACK is
             Section_Bytes := Section_Bytes + N_Len + V_Len + 32;
          end if;
       end Add_Field_Cost;
+
+      --  Decode one :path value (any QPACK encoding) at Pos.  Values up to Max_Path_Len
+      --  are stored byte-exactly; longer well-formed values set URI_Too_Long (-> 414)
+      --  instead of being shortened.  Fail = malformed QPACK/Huffman (-> 0x0200).
+      procedure Decode_Path_Value (N_Len : Header_Name_Len; Fail : out Boolean)
+      with
+        Pre  => Pos >= Buf'First
+          and then Pos <= Buf'Last
+          and then Buf'Last < Positive'Last
+          and then Section_Bytes <= Max_Field_Section_Size,
+        Post => Section_Bytes <= Max_Field_Section_Size
+          and then (if not Fail then Val_C >= 1 and then Val_C <= Buf'Last - Pos + 1)
+      is
+         P_Val   : Path_Val_Buf;
+         P_VLen  : Natural;
+         P_St    : Status_Code;
+         P_Dec   : Natural;
+         P_Valid : Boolean;
+      begin
+         Fail := False;
+         Decode_String (Buf, Pos, Buf'Last, 7, 16#80#, P_Val, P_VLen, Val_C, P_St);
+         if P_St = Ok then
+            Add_Field_Cost (N_Len, P_VLen);
+            if Result.Saw_Regular
+              or else Result.Has_Path
+              or else P_VLen = 0
+              or else not Is_Valid_Field_Slice (P_Val, P_VLen)
+            then
+               Result.Semantic_Error := True;
+            else
+               Result.Has_Path := True;
+               Result.Path     := P_Val;
+               Result.Path_Len := P_VLen;
+            end if;
+         elsif P_St = Buffer_Too_Small then
+            Validate_QPACK_String
+              (Buf, Pos, Buf'Last, 7, 16#80#, P_Dec, P_Valid, Val_C, P_St);
+            if P_St /= Ok then
+               Fail := True;
+               return;
+            end if;
+            Add_Field_Cost (N_Len, P_Dec);
+            if Result.Saw_Regular or else Result.Has_Path or else not P_Valid then
+               Result.Semantic_Error := True;
+            else
+               Result.Has_Path := True;
+               URI_Too_Long    := True;
+            end if;
+         else
+            Fail := True;
+         end if;
+      end Decode_Path_Value;
+
+      Path_Fail : Boolean;
    begin
-      Result := (others => <>);
-      Status := Invalid_Header;
+      Result        := (others => <>);
+      Path_Too_Long := False;
+      Status        := Invalid_Header;
 
       if Buf'Length < 2 then
          return;
@@ -1906,27 +1963,8 @@ package body Sparquic.QPACK is
          elsif (B = 16#51# or else B = 16#71#) and then Pos < Buf'Last then
             --  Literal with static name ref 1 (:path)
             Pos := Pos + 1;
-            Decode_String (Buf, Pos, Buf'Last, 7, 16#80#, S_Val, S_VLen, Val_C, St);
-            if St = Ok then
-               Add_Field_Cost (5, S_VLen);
-               if Result.Saw_Regular
-                 or else Result.Has_Path
-                 or else S_VLen = 0
-                 or else not Is_Valid_Field_Slice (S_Val, S_VLen)
-               then
-                  Result.Semantic_Error := True;
-               else
-                  Result.Has_Path := True;
-                  Result.Path     := S_Val;
-                  Result.Path_Len := S_VLen;
-               end if;
-            elsif St = Buffer_Too_Small then
-               Too_Large := True;
-               Skip_QPACK_String (Buf, Pos, Buf'Last, 7, 16#80#, Val_C, St);
-               if St /= Ok then
-                  return;
-               end if;
-            else
+            Decode_Path_Value (5, Path_Fail);
+            if Path_Fail then
                return;
             end if;
             exit when Val_C > Buf'Last - Pos;
@@ -1959,7 +1997,12 @@ package body Sparquic.QPACK is
             end if;
             Copy_Str_To_Name (Static_Name_Of (Static_Index (Idx_V)), H_Name, H_NLen);
             Pos := Pos + C;
-            if Is_Critical_Summary_Name (H_Name, H_NLen) then
+            if Bytes_Equal_Str (H_Name, H_NLen, ":path") then
+               Decode_Path_Value (H_NLen, Path_Fail);
+               if Path_Fail then
+                  return;
+               end if;
+            elsif Is_Critical_Summary_Name (H_Name, H_NLen) then
                Decode_String (Buf, Pos, Buf'Last, 7, 16#80#, S_Val, S_VLen, Val_C, St);
                if St = Ok then
                   Add_Field_Cost (H_NLen, S_VLen);
@@ -2003,7 +2046,12 @@ package body Sparquic.QPACK is
                return;
             else
                Pos := Pos + C;
-               if Is_Critical_Summary_Name (H_Name, H_NLen) then
+               if Bytes_Equal_Str (H_Name, H_NLen, ":path") then
+                  Decode_Path_Value (H_NLen, Path_Fail);
+                  if Path_Fail then
+                     return;
+                  end if;
+               elsif Is_Critical_Summary_Name (H_Name, H_NLen) then
                   Decode_String (Buf, Pos, Buf'Last, 7, 16#80#, S_Val, S_VLen, Val_C, St);
                   if St = Ok then
                      Add_Field_Cost (H_NLen, S_VLen);
@@ -2040,7 +2088,25 @@ package body Sparquic.QPACK is
          return;
       end if;
 
+      if URI_Too_Long and then not Result.Semantic_Error then
+         Result        := (others => <>);
+         Path_Too_Long := True;
+         Status        := Buffer_Too_Small;
+         return;
+      end if;
+
       Status := Ok;
+   end Decode_Request_Field_Section_Ex;
+
+   procedure Decode_Request_Field_Section
+     (Buf     : Byte_Array;
+      Result  : out Request_Header_Summary;
+      Status  : out Status_Code)
+   is
+      Dummy_PTL : Boolean;
+   begin
+      Decode_Request_Field_Section_Ex (Buf, Result, Dummy_PTL, Status);
+      pragma Unreferenced (Dummy_PTL);
    end Decode_Request_Field_Section;
 
    procedure Append_Plain_String

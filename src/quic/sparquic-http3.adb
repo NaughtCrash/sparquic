@@ -4,6 +4,10 @@ with Sparquic.QPACK; use Sparquic.QPACK;
 
 package body Sparquic.HTTP3 is
 
+   pragma Compile_Time_Error
+     (Max_H3_Path_Len /= Max_Path_Len,
+      "Max_H3_Path_Len must match Sparquic.QPACK.Max_Path_Len");
+
    procedure Parse_Priority_Header
      (Buf  : Byte_Array;
       Len  : Natural;
@@ -467,6 +471,7 @@ package body Sparquic.HTTP3 is
       Got_Hdrs     : Boolean         := False;
       Got_Trailers : Boolean         := False;
       Too_Large    : Boolean         := False;
+      Path_Long    : Boolean         := False;
       Total_Data   : U64             := 0;
       Parsed_End   : Natural         := 0;
       Body_Buf     : Byte_Array (1 .. 512) := [others => 0];
@@ -516,12 +521,13 @@ package body Sparquic.HTTP3 is
             if Pay_Len = 0 then
                return;
             end if;
-            Decode_Request_Field_Section
-              (Req_Bytes (Pos + HC .. Pos + HC + Pay_Len - 1), Headers, St);
+            Decode_Request_Field_Section_Ex
+              (Req_Bytes (Pos + HC .. Pos + HC + Pay_Len - 1), Headers, Path_Long, St);
             if St = Invalid_Header then
                return;
             elsif St = Buffer_Too_Small or else Pay_Len > H3_Max_Field_Section_Size then
                Too_Large := True;
+               Path_Long := Path_Long and then Pay_Len <= H3_Max_Field_Section_Size;
                Got_Hdrs  := True;
             elsif St /= Ok or else not Is_Valid_H3_Summary_Headers (Headers) then
                return;
@@ -591,7 +597,8 @@ package body Sparquic.HTTP3 is
       end if;
 
       if Too_Large then
-         HTTP_Code := 431;
+         --  RFC 9110 §15.5.15: over-long request-target -> 414; other oversize -> 431.
+         HTTP_Code := (if Path_Long then 414 else 431);
          Is_Head   := True;
          Body_Len  := 0;
       else
@@ -612,16 +619,19 @@ package body Sparquic.HTTP3 is
             end loop;
             Body_Len := Echo_Pref'Length;
             if Headers.Has_Path and then Headers.Path_Len > 0 then
-               declare
-                  Take : constant Natural :=
-                    Natural'Min (Headers.Path_Len, Body_Buf'Length - Body_Len);
-               begin
-                  for I in 1 .. Take loop
-                     pragma Loop_Invariant (Body_Len + Take <= Body_Buf'Length);
+               if Headers.Path_Len > Body_Buf'Length - Body_Len then
+                  --  This single-datagram helper cannot carry the complete echo;
+                  --  reject explicitly instead of returning a shortened path.
+                  HTTP_Code := 414;
+                  Is_Head   := True;
+                  Body_Len  := 0;
+               else
+                  for I in 1 .. Headers.Path_Len loop
+                     pragma Loop_Invariant (Body_Len + Headers.Path_Len <= Body_Buf'Length);
                      Body_Buf (Body_Len + I) := Headers.Path (I);
                   end loop;
-                  Body_Len := Body_Len + Take;
-               end;
+                  Body_Len := Body_Len + Headers.Path_Len;
+               end if;
             else
                Body_Buf (Body_Len + 1) := Character'Pos ('/');
                Body_Len := Body_Len + 1;
@@ -663,8 +673,10 @@ package body Sparquic.HTTP3 is
                Written    => F2_Len,
                Status     => St);
             if St /= Ok or else F2_Len = 0 or else F2_Len > Resp_Buf'Length - F1_Len then
-               Resp_Len := F1_Len;
-               Handled  := True;
+               --  HEADERS already advertised content-length = Body_Len; never emit a
+               --  response whose DATA would be missing or shortened.
+               Resp_Len := 0;
+               Handled  := False;
                return;
             end if;
             for I in 1 .. F2_Len loop
@@ -894,13 +906,15 @@ package body Sparquic.HTTP3 is
       HC       : Natural;
       St       : Status_Code;
       Avail    : Natural;
-      Headers  : Request_Header_Summary;
-      Got_Hdrs : Boolean := False;
+      Headers   : Request_Header_Summary;
+      Got_Hdrs  : Boolean := False;
+      Path_Long : Boolean;
    begin
       Info :=
         (Valid              => False,
          Bad_Headers        => False,
          Header_Too_Large   => False,
+         URI_Too_Long       => False,
          Proto_Error        => 0,
          Is_Head            => False,
          Is_Post_Put        => False,
@@ -924,7 +938,7 @@ package body Sparquic.HTTP3 is
          pragma Loop_Invariant
            (Pos >= Req_Bytes'First
             and then Pos <= Req_Bytes'Last
-            and then Info.Path_Len <= 256
+            and then Info.Path_Len <= Max_H3_Path_Len
             and then Info.Init_Body_Len <= Max_Datagram_Size
             and then Info.Consumed_Bytes <= Pos - Req_Bytes'First
             and then Info.Consumed_Bytes <= Req_Bytes'Length);
@@ -980,10 +994,15 @@ package body Sparquic.HTTP3 is
                      Info.Proto_Error := H3_Message_Error;
                      return;
                   end if;
-                  Decode_Request_Field_Section
-                    (Req_Bytes (Pos + HC .. Pos + HC + Pay_Len - 1), Headers, St);
+                  Decode_Request_Field_Section_Ex
+                    (Req_Bytes (Pos + HC .. Pos + HC + Pay_Len - 1), Headers, Path_Long, St);
                   if St = Invalid_Header then
                      Info.Proto_Error := H3_QPACK_Decompression_Failed;
+                     return;
+                  elsif St = Buffer_Too_Small and then Path_Long then
+                     Info.Valid          := True;
+                     Info.URI_Too_Long   := True;
+                     Info.Consumed_Bytes := Req_Bytes'Length;
                      return;
                   elsif St = Buffer_Too_Small then
                      Info.Valid            := True;
@@ -1028,11 +1047,11 @@ package body Sparquic.HTTP3 is
                      end if;
                   end if;
                   if Headers.Has_Path and then Headers.Path_Len > 0 then
-                     Info.Path_Len := Natural'Min (Headers.Path_Len, 256);
-                     for I in 1 .. Info.Path_Len loop
-                        pragma Loop_Invariant (Info.Path_Len <= 256);
-                        Info.Path (I) := Headers.Path (I);
-                     end loop;
+                     --  Byte-exact copy of the complete accepted :path (no truncation).
+                     Info.Path     := Headers.Path;
+                     Info.Path_Len := Headers.Path_Len;
+                     pragma Assert
+                       (for all I in 1 .. Info.Path_Len => Info.Path (I) = Headers.Path (I));
                   else
                      Info.Path (1) := Character'Pos ('/');
                      Info.Path_Len := 1;
@@ -1171,6 +1190,7 @@ package body Sparquic.HTTP3 is
         (Valid              => False,
          Bad_Headers        => False,
          Header_Too_Large   => False,
+         URI_Too_Long       => False,
          Proto_Error        => 0,
          Is_Head            => False,
          Is_Post_Put        => False,
@@ -1189,6 +1209,7 @@ package body Sparquic.HTTP3 is
       Info.Valid              := Fast_Info.Valid;
       Info.Bad_Headers        := Fast_Info.Bad_Headers;
       Info.Header_Too_Large   := Fast_Info.Header_Too_Large;
+      Info.URI_Too_Long       := Fast_Info.URI_Too_Long;
       Info.Proto_Error        := Fast_Info.Proto_Error;
       Info.Is_Head            := Fast_Info.Is_Head;
       Info.Is_Post_Put        := Fast_Info.Is_Post_Put;

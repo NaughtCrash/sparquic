@@ -2045,3 +2045,105 @@ func TestHTTP3LargeCookiesAndFieldSectionLimits(t *testing.T) {
 		t.Fatalf("follow-up request on same H3 connection after 431 failed: err=%v raw=%q", errAfter, rawAfter)
 	}
 }
+
+// appendQPACKStr appends a QPACK string literal (H=0) with an N-bit prefix length (RFC 7541 §5.1).
+func appendQPACKStr(dst []byte, tag byte, nBits uint, val string) []byte {
+	maxP := (1 << nBits) - 1
+	n := len(val)
+	if n < maxP {
+		dst = append(dst, tag|byte(n))
+	} else {
+		dst = append(dst, tag|byte(maxP))
+		rem := n - maxP
+		for rem >= 128 {
+			dst = append(dst, byte(0x80|(rem&0x7F)))
+			rem >>= 7
+		}
+		dst = append(dst, byte(rem))
+	}
+	return append(dst, val...)
+}
+
+// RFC 9110 §4.1 / §15.5.15: request-targets beyond 256 bytes must be routed byte-exactly
+// (never shortened); over-long well-formed targets get an explicit 414 and the HTTP/3
+// connection stays usable.
+func TestHTTP3LongPathsPreservedAndOversizedRejected(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	c, err := quic.DialAddr(ctx, serverAddrV4(), makeTLSConfig(t, "h3"), makeQUICConfig())
+	if err != nil {
+		t.Fatalf("H3 long-path dial failed: %v", err)
+	}
+	defer c.CloseWithError(0, "done")
+	ctrl, err := c.OpenUniStreamSync(ctx)
+	if err != nil {
+		t.Fatalf("open H3 control stream failed: %v", err)
+	}
+	_, _ = ctrl.Write([]byte{0x00, 0x04, 0x00})
+
+	makePath := func(n int) string {
+		var b strings.Builder
+		b.WriteByte('/')
+		for i := 1; i < n; i++ {
+			b.WriteByte(byte('a' + (i*7)%26))
+		}
+		return b.String()
+	}
+	get := func(path string, literalName bool) ([]byte, error) {
+		qpack := []byte{0x00, 0x00, 0xD1, 0xD7, 0x50, 0x09, 'l', 'o', 'c', 'a', 'l', 'h', 'o', 's', 't'}
+		if literalName {
+			qpack = appendQPACKStr(qpack, 0x20, 3, ":path") // literal field line, literal name
+		} else {
+			qpack = append(qpack, 0x51) // literal field line, static name ref 1 (:path)
+		}
+		qpack = appendQPACKStr(qpack, 0x00, 7, path)
+		var frame []byte
+		frame = appendQUICVarInt(frame, 0x01)
+		frame = appendQUICVarInt(frame, uint64(len(qpack)))
+		frame = append(frame, qpack...)
+		s, sErr := c.OpenStreamSync(ctx)
+		if sErr != nil {
+			return nil, sErr
+		}
+		for off := 0; off < len(frame); off += 1100 {
+			end := off + 1100
+			if end > len(frame) {
+				end = len(frame)
+			}
+			if _, wErr := s.Write(frame[off:end]); wErr != nil {
+				return nil, wErr
+			}
+		}
+		_ = s.Close()
+		raw, rErr := io.ReadAll(s)
+		if rErr != nil {
+			return nil, rErr
+		}
+		return decodeH3DataFrames(raw)
+	}
+
+	for _, n := range []int{255, 256, 257, 1000, 4096, 8192} {
+		for _, lit := range []bool{false, true} {
+			p := makePath(n)
+			body, gErr := get(p, lit)
+			if gErr != nil {
+				t.Fatalf("%d-byte path (literalName=%v) failed: %v", n, lit, gErr)
+			}
+			if want := "ECHO: " + p; string(body) != want {
+				t.Fatalf("%d-byte path (literalName=%v) not preserved: got %d bytes, want %d", n, lit, len(body), len(want))
+			}
+		}
+	}
+	for _, n := range []int{8193, 12000} {
+		for _, lit := range []bool{false, true} {
+			body, gErr := get(makePath(n), lit)
+			if gErr != nil || !bytes.HasPrefix(body, []byte("414")) {
+				t.Fatalf("%d-byte path (literalName=%v) expected explicit 414, got err=%v body=%q", n, lit, gErr, body)
+			}
+		}
+	}
+	if body, gErr := get("/after-414", false); gErr != nil || string(body) != "ECHO: /after-414" {
+		t.Fatalf("follow-up request after 414 failed: err=%v body=%q", gErr, body)
+	}
+}
