@@ -191,8 +191,12 @@ func main() {
 			MinVersion:   tls.VersionTLS13,
 		}
 	}
+	idleTimeout := 20 * time.Second
+	if *mode == "hold_conns" {
+		idleTimeout = 45 * time.Second
+	}
 	qcfg := &quic.Config{
-		MaxIdleTimeout:        20 * time.Second,
+		MaxIdleTimeout:        idleTimeout,
 		MaxIncomingStreams:    100,
 		MaxIncomingUniStreams: 100,
 	}

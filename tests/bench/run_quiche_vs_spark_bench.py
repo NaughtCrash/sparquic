@@ -276,7 +276,7 @@ def run_one_case(engine: str, workers: int, workload: dict, env_files: dict, tmp
             "-stop-file", str(stop_f),
         ]
         lg_proc = subprocess.Popen(lg_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        deadline = time.time() + 25.0
+        deadline = time.time() + 60.0
         while not ready_f.exists() and time.time() < deadline:
             if lg_proc.poll() is not None:
                 break
@@ -284,7 +284,7 @@ def run_one_case(engine: str, workers: int, workload: dict, env_files: dict, tmp
         time.sleep(0.15)
         active_mem = sample_memory_kib(proc.pid)
         stop_f.write_text("stop")
-        lg_out, lg_err = lg_proc.communicate(timeout=15)
+        lg_out, lg_err = lg_proc.communicate(timeout=30)
         if lg_proc.returncode != 0:
             srv_tail = srv_log.read_text(errors="replace")[-1500:] if srv_log.exists() else ""
             os.kill(proc.pid, signal.SIGKILL)
@@ -402,7 +402,8 @@ def build_markdown_report(results: list, workers_filter: int = 4) -> str:
             else:
                 quiche_wins += 1
             lines.append(
-                f"| `{wl_name}` (Active RSS) | `{sp_mem:.1f} MiB` | `{qu_mem:.1f} MiB` | "
+                f"| `{wl_name}` (Active RSS) | `{sp_mem:.1f} MiB` (`{sp['peak_phys_mib']:.1f} peak`) | "
+                f"`{qu_mem:.1f} MiB` (`{qu['peak_phys_mib']:.1f} peak`) | "
                 f"`{sp['wall_ms']:.0f} ms` | `{qu['wall_ms']:.0f} ms` | — | — | {win} |"
             )
             continue
@@ -430,13 +431,41 @@ def build_markdown_report(results: list, workers_filter: int = 4) -> str:
         f"**Scorecard ({workers_filter}-worker):** **Sparquic `{sparquic_wins}`** — **Cloudflare `quiche` `{quiche_wins}`** → **Overall Winner: `{overall}`**",
         "",
     ]
+
+    hold_rows = [
+        (wl_name, pair["sparquic"], pair["quiche"])
+        for wl_name, pair in by_wl.items()
+        if "sparquic" in pair and "quiche" in pair and pair["sparquic"]["mode"] == "hold_conns"
+    ]
+    if hold_rows:
+        lines += [
+            f"#### High-Connection Active Memory Scaling ({workers_filter}-Worker)",
+            "",
+            "| Conns | Sparquic Idle → Active RSS (`Δ/conn`) | `quiche` Idle → Active RSS (`Δ/conn`) | Sparquic Peak Phys (`ru_maxrss`) | `quiche` Peak Phys (`ru_maxrss`) | RAM Advantage |",
+            "|---:|---:|---:|---:|---:|---|",
+        ]
+        for _, sp, qu in hold_rows:
+            c = max(1, sp["ops"])
+            sp_d = ((sp["active_rss_mib"] - sp["idle_rss_mib"]) * 1024.0) / c
+            qu_d = ((qu["active_rss_mib"] - qu["idle_rss_mib"]) * 1024.0) / max(1, qu["ops"])
+            ratio = qu["active_rss_mib"] / max(sp["active_rss_mib"], 0.1)
+            adv = f"**Sparquic {ratio:.2f}x less RSS**" if sp["active_rss_mib"] <= qu["active_rss_mib"] else f"`quiche` {1.0/max(ratio,0.01):.2f}x less RSS"
+            lines.append(
+                f"| `{c:,}` | `{sp['idle_rss_mib']:.1f} → {sp['active_rss_mib']:.1f} MiB` (`{sp_d:.1f} KiB`) | "
+                f"`{qu['idle_rss_mib']:.1f} → {qu['active_rss_mib']:.1f} MiB` (`{qu_d:.1f} KiB`) | "
+                f"`{sp['peak_phys_mib']:.1f}` (`{sp['ru_maxrss_mib']:.1f}`) MiB | "
+                f"`{qu['peak_phys_mib']:.1f}` (`{qu['ru_maxrss_mib']:.1f}`) MiB | {adv} |"
+            )
+        lines.append("")
+
     return "\n".join(lines)
 
 
 def main():
     ap = argparse.ArgumentParser(description="Sparquic vs Cloudflare quiche head-to-head benchmark")
     ap.add_argument("--smoke", action="store_true", help="Quick smoke benchmark")
-    ap.add_argument("--ci", action="store_true", help="CI-sized full 8-category benchmark (4 workers)")
+    ap.add_argument("--ci", action="store_true", help="CI-sized benchmark with high-connection RSS scaling (4 workers)")
+    ap.add_argument("--high-conn", action="store_true", help="Dedicated 250..6000 active connection RSS scaling sweep (4 workers)")
     ap.add_argument("--json-out", default=str(RESULTS_JSON), help="Path for JSON output")
     ap.add_argument("--markdown-out", default="", help="Optional path for Markdown table + winner summary")
     args = ap.parse_args()
@@ -449,6 +478,12 @@ def main():
             {"name": "W4_H3_Healthz", "mode": "h3_healthz", "conns": 8, "ops": 20},
         ]
         configs = [("sparquic", 4), ("quiche", 4)]
+    elif args.high_conn:
+        workloads = [
+            {"name": f"Hold_{c}_Connections", "mode": "hold_conns", "conns": c, "ops": 1}
+            for c in (250, 500, 1000, 2000, 4000, 6000)
+        ]
+        configs = [("sparquic", 4), ("quiche", 4)]
     elif args.ci:
         workloads = [
             {"name": "W1_Handshake_3Tier_Chain", "mode": "handshake_churn", "conns": 24, "ops": 35},
@@ -459,6 +494,8 @@ def main():
             {"name": "W6_Stateless_Retry_Flood", "mode": "retry_churn", "conns": 24, "ops": 25, "retry": True},
             {"name": "W7_mTLS_3Tier_Fullchain", "mode": "mtls_churn", "conns": 24, "ops": 25, "mtls": True},
             {"name": "W8_Hold_250_Connections", "mode": "hold_conns", "conns": 250, "ops": 1},
+            {"name": "W9_Hold_1000_Connections", "mode": "hold_conns", "conns": 1000, "ops": 1},
+            {"name": "W10_Hold_2500_Connections", "mode": "hold_conns", "conns": 2500, "ops": 1},
         ]
         configs = [("sparquic", 4), ("quiche", 4)]
     else:
@@ -474,6 +511,8 @@ def main():
             {"name": "W6_Stateless_Retry_Flood", "mode": "retry_churn", "conns": 32, "ops": 35, "retry": True},
             {"name": "W7_mTLS_3Tier_Fullchain", "mode": "mtls_churn", "conns": 32, "ops": 35, "mtls": True},
             {"name": "W8_Hold_500_Connections", "mode": "hold_conns", "conns": 500, "ops": 1},
+            {"name": "W9_Hold_2000_Connections", "mode": "hold_conns", "conns": 2000, "ops": 1},
+            {"name": "W10_Hold_4000_Connections", "mode": "hold_conns", "conns": 4000, "ops": 1},
         ]
         configs = [("sparquic", 1), ("quiche", 1), ("sparquic", 4), ("quiche", 4)]
 
