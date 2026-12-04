@@ -39,7 +39,6 @@ struct PartialStream {
     headers: Option<Vec<quiche::h3::Header>>,
     body: Vec<u8>,
     written: usize,
-    fin_pending: bool,
 }
 
 struct RawStreamBuf {
@@ -278,6 +277,16 @@ fn shard_for_packet(pkt: &[u8], from: &SocketAddr, num_workers: usize) -> usize 
     (h as usize) % num_workers
 }
 
+fn fail_h3_response(client: &mut Client, stream_id: u64, phase: &str, error: quiche::h3::Error) {
+    eprintln!("HTTP/3 stream {stream_id}: failed to send {phase}: {error:?}");
+    client.h3_partials.remove(&stream_id);
+    let _ = client.conn.stream_shutdown(
+        stream_id,
+        quiche::Shutdown::Write,
+        quiche::h3::WireErrorCode::InternalError as u64,
+    );
+}
+
 fn flush_h3_writable(client: &mut Client, stream_id: u64) {
     let h3 = match client.http3_conn.as_mut() {
         Some(v) => v,
@@ -297,27 +306,25 @@ fn flush_h3_writable(client: &mut Client, stream_id: u64) {
                 }
             }
             Err(quiche::h3::Error::StreamBlocked) | Err(quiche::h3::Error::Done) => return,
-            Err(_) => {
-                client.h3_partials.remove(&stream_id);
+            Err(error) => {
+                fail_h3_response(client, stream_id, "headers", error);
                 return;
             }
         }
     }
-    while resp.written < resp.body.len() || resp.fin_pending {
-        let slice = &resp.body[resp.written..];
-        let is_last = true;
-        match h3.send_body(&mut client.conn, stream_id, slice, is_last) {
+    while resp.written < resp.body.len() {
+        match h3.send_body(&mut client.conn, stream_id, &resp.body[resp.written..], true) {
+            Ok(0) => return,
             Ok(w) => {
                 resp.written += w;
-                if resp.written >= resp.body.len() {
-                    resp.fin_pending = false;
+                if resp.written == resp.body.len() {
                     client.h3_partials.remove(&stream_id);
                     return;
                 }
             }
             Err(quiche::h3::Error::Done) | Err(quiche::h3::Error::StreamBlocked) => return,
-            Err(_) => {
-                client.h3_partials.remove(&stream_id);
+            Err(error) => {
+                fail_h3_response(client, stream_id, "body", error);
                 return;
             }
         }
@@ -339,52 +346,15 @@ fn queue_h3_response(
         quiche::h3::Header::new(b"content-type", content_type),
         quiche::h3::Header::new(b"content-length", len_s.as_bytes()),
     ];
-    let h3 = client.http3_conn.as_mut().unwrap();
-    match h3.send_response(&mut client.conn, stream_id, &headers, body.is_empty()) {
-        Ok(_) => {
-            if body.is_empty() {
-                return;
-            }
-            match h3.send_body(&mut client.conn, stream_id, &body, true) {
-                Ok(w) if w >= body.len() => {}
-                Ok(w) => {
-                    client.h3_partials.insert(
-                        stream_id,
-                        PartialStream {
-                            headers: None,
-                            body,
-                            written: w,
-                            fin_pending: true,
-                        },
-                    );
-                }
-                Err(quiche::h3::Error::Done) | Err(quiche::h3::Error::StreamBlocked) => {
-                    client.h3_partials.insert(
-                        stream_id,
-                        PartialStream {
-                            headers: None,
-                            body,
-                            written: 0,
-                            fin_pending: true,
-                        },
-                    );
-                }
-                Err(_) => {}
-            }
-        }
-        Err(quiche::h3::Error::StreamBlocked) | Err(quiche::h3::Error::Done) => {
-            client.h3_partials.insert(
-                stream_id,
-                PartialStream {
-                    headers: Some(headers),
-                    body,
-                    written: 0,
-                    fin_pending: true,
-                },
-            );
-        }
-        Err(_) => {}
-    }
+    client.h3_partials.insert(
+        stream_id,
+        PartialStream {
+            headers: Some(headers),
+            body,
+            written: 0,
+        },
+    );
+    flush_h3_writable(client, stream_id);
 }
 
 fn handle_h3_headers(

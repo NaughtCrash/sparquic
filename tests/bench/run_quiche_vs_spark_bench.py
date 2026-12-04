@@ -330,8 +330,6 @@ def run_one_case(engine: str, workers: int, workload: dict, env_files: dict, tmp
             log_fp.close()
             raise RuntimeError(f"loadgen failed ({engine} {workers}w {workload['name']}): {lg_err}\nserver log:\n{srv_tail}")
         lg_data = json.loads(lg_out.strip().splitlines()[-1])
-        if lg_data.get("errors", 0) != 0 and lg_err.strip():
-            print(f"  [stderr {engine} {workers}w {workload['name']}]: {lg_err.strip()}", file=sys.stderr, flush=True)
         final_snap = sample_memory_kib(proc.pid)
         active_mem = {
             "rss_mib": max(peak_active_rss, final_snap["rss_mib"]),
@@ -342,6 +340,13 @@ def run_one_case(engine: str, workers: int, workload: dict, env_files: dict, tmp
     os.kill(proc.pid, signal.SIGTERM)
     _, _, rusage = os.wait4(proc.pid, 0)
     log_fp.close()
+
+    if lg_data["errors"]:
+        srv_tail = srv_log.read_text(errors="replace")[-1500:]
+        raise RuntimeError(
+            f"Benchmark {engine} {workers}w {workload['name']} had {lg_data['errors']} errors!\n"
+            f"load generator stderr:\n{lg_err.strip()}\nserver log tail:\n{srv_tail}"
+        )
 
     user_cpu_ms = rusage.ru_utime * 1000.0
     sys_cpu_ms = rusage.ru_stime * 1000.0
@@ -542,8 +547,6 @@ def main():
             print(f"\n=== Workload: {wl['name']} ===", flush=True)
             for eng, w in configs:
                 r = run_one_case(eng, w, wl, env_files, tmp)
-                if r["errors"] != 0:
-                    raise RuntimeError(f"Benchmark {eng} {w}w {wl['name']} had {r['errors']} errors!")
                 results.append(r)
                 print(
                     f"  {eng:8s} {w}w | ops={r['ops']:5d} err={r['errors']} | "

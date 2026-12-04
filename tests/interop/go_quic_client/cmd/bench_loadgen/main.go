@@ -487,7 +487,8 @@ func main() {
 								dLen, dErr := decodeH3DataLen(raw)
 								if dErr != nil || dLen != wantH3Bytes {
 									if errOps.Add(1) == 1 {
-										fmt.Fprintf(os.Stderr, "[bench_loadgen %s] decode err=%v dLen=%d want=%d rawLen=%d\n", *mode, dErr, dLen, wantH3Bytes, len(raw))
+										fmt.Fprintf(os.Stderr, "[bench_loadgen %s] stream=%d decode err=%v dLen=%d want=%d rawLen=%d rawPrefix=%x\n",
+											*mode, s.StreamID(), dErr, dLen, wantH3Bytes, len(raw), raw[:min(len(raw), 32)])
 									}
 									continue
 								}
