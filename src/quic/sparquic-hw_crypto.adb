@@ -6,6 +6,26 @@ with System;
 package body Sparquic.HW_Crypto is
    use Interfaces.C;
 
+   function C_MLKEM768_Available return int
+   with Import => True, Convention => C, External_Name => "quic_mlkem768_available";
+
+   function C_MLKEM768_Encapsulate (Public_Key, Ciphertext, Secret : System.Address) return int
+   with Import => True, Convention => C, External_Name => "quic_mlkem768_encapsulate";
+
+   function MLKEM768_Available return Boolean is
+     (C_MLKEM768_Available = 1);
+
+   procedure MLKEM768_Encapsulate
+     (Public_Key : MLKEM768_Public_Key;
+      Ciphertext : out MLKEM768_Ciphertext;
+      Secret     : out MLKEM768_Secret;
+      Success    : out Boolean)
+   is
+   begin
+      Success := C_MLKEM768_Encapsulate
+        (Public_Key (1)'Address, Ciphertext (1)'Address, Secret (1)'Address) = 1;
+   end MLKEM768_Encapsulate;
+
    Dummy_Byte : aliased constant Byte := 0;
 
    procedure C_AES_Expand

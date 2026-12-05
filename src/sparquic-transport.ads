@@ -86,6 +86,7 @@ package Sparquic.Transport is
    Flag_Reuse_Port : constant String := "--reuseport";
    Flag_Workers    : constant String := "--workers";
    Flag_IPv6       : constant String := "--ipv6";
+   Flag_Require_Hybrid_KEX : constant String := "--require-hybrid-kex";
    Flag_Retry      : constant String := "--retry";
    Flag_P256       : constant String := "--p256";
    Flag_Dev_Cert   : constant String := "--dev-cert";
@@ -307,6 +308,10 @@ package Sparquic.Transport is
      Post   => CLI_Use_IPv6'Result = CLI_Flag_Present_Spec (Flag_IPv6);
 
    --  Returns True if "--retry" was passed (enables stateless RFC 9000 Retry on all Initials).
+   function CLI_Require_Hybrid_KEX return Boolean with
+     Global => null,
+     Post => CLI_Require_Hybrid_KEX'Result = CLI_Flag_Present_Spec (Flag_Require_Hybrid_KEX);
+
    function CLI_Force_Retry return Boolean with
      Global => null,
      Post   => CLI_Force_Retry'Result = CLI_Flag_Present_Spec (Flag_Retry);

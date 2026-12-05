@@ -61,6 +61,7 @@ package body Sparquic.Connection is
          Require_Client_Auth => False,
          Client_CA_DER       => [others => 0],
          Client_CA_Len       => 0,
+         Require_Hybrid_KEX  => False,
          SNI_Certs           => [others => Empty_SNI_Cert]);
    begin
       for I in 1 .. Server_Cert_DER'Length loop
@@ -97,6 +98,7 @@ package body Sparquic.Connection is
          Require_Client_Auth => False,
          Client_CA_DER       => [others => 0],
          Client_CA_Len       => 0,
+         Require_Hybrid_KEX  => False,
          SNI_Certs           => [others => Empty_SNI_Cert]);
    begin
       for I in 1 .. Server_P256_Cert_DER'Length loop
@@ -122,6 +124,7 @@ package body Sparquic.Connection is
    procedure Zeroize_Handshake_Buffer (HS : in out Handshake_Buffer) is
    begin
       HS.Init_Ranges := [others => Empty_Init_Range];
+      HS.Server_Initial_Continuation := Empty_Datagram;
       if HS.Transcript_Len > 0 then
          Clear_Transcript_Prefix (HS.Transcript, HS.Transcript_Len);
       end if;
@@ -2537,6 +2540,7 @@ package body Sparquic.Connection is
       SH_Data         : Byte_Array;
       HS_Data         : Byte_Array;
       Out_Initial     : out Datagram;
+      Out_Initial_2   : out Datagram;
       Out_Handshake   : out Datagram;
       Out_Handshake_2 : out Datagram;
       Out_Handshake_3 : out Datagram;
@@ -2546,10 +2550,13 @@ package body Sparquic.Connection is
       Version         : U32                 := QUIC_Version_1;
       Init_Crypto_Off : VarInt_Value        := 0;
       Init_PN         : Packet_Number_Value := 0;
-      Init_PN_Window  : U64                 := 1)
+      Init_PN_Window  : U64                 := 1;
+      Split_Initial   : Boolean             := False)
    with
      Pre  =>
        SH_Data'Length <= Max_Datagram_Size
+       and then SH_Data'First <= Positive'Last - Max_Datagram_Size
+       and then (if Split_Initial then SH_Data'Length > 1100)
        and then HS_Data'Length >= 1
        and then HS_Data'Length <= 4600
        and then HS_Data'First <= Positive'Last - 4600
@@ -2565,17 +2572,21 @@ package body Sparquic.Connection is
       HS_Out      : HS_Out_Array := [others => Empty_Datagram];
       Num_Chunks  : constant Positive :=
         (HS_Data'Length + Chunk_Size - 1) / Chunk_Size;
+      First_Chunk : constant Natural := (if Split_Initial then 1100 else SH_Data'Length);
       W1, W2      : Natural;
       St          : Status_Code;
    begin
       Out_Initial := Empty_Datagram;
+      Out_Initial_2 := Empty_Datagram;
       Out_Handshake := Empty_Datagram;
       Out_Handshake_2 := Empty_Datagram;
       Out_Handshake_3 := Empty_Datagram;
       Out_Handshake_4 := Empty_Datagram;
       Next_HS_PN := 0;
 
-      Encode_Crypto (Init_Crypto_Off, SH_Data, Init_Frames, 1, W1, St);
+      Encode_Crypto
+        (Init_Crypto_Off, SH_Data (SH_Data'First .. SH_Data'First + First_Chunk - 1),
+         Init_Frames, 1, W1, St);
       if St /= Ok then
          Status := St;
          return;
@@ -2594,7 +2605,7 @@ package body Sparquic.Connection is
          PN_Len       => 2,
          Plain_Frames => Init_Frames (1 .. W1 + W2),
          Keys         => Init_Keys,
-         Pad_To_1200  => False,
+         Pad_To_1200  => Split_Initial,
          Out_Packet   => Out_Initial,
          Status       => St,
          Version      => Version);
@@ -2602,6 +2613,32 @@ package body Sparquic.Connection is
          Out_Initial := Empty_Datagram;
          Status := St;
          return;
+      end if;
+
+      if Split_Initial then
+         Encode_Crypto
+           (Init_Crypto_Off + VarInt_Value (First_Chunk),
+            SH_Data (SH_Data'First + First_Chunk .. SH_Data'Last),
+            Init_Frames, 1, W1, St);
+         if St = Ok then
+            Build_Protected_Initial
+              (DCID         => Remote_CID,
+               SCID         => Local_CID,
+               Token        => Empty_Token,
+               PN           => Init_PN + 1,
+               PN_Len       => 2,
+               Plain_Frames => Init_Frames (1 .. W1),
+               Keys         => Init_Keys,
+               Pad_To_1200  => True,
+               Out_Packet   => Out_Initial_2,
+               Status       => St,
+               Version      => Version);
+         end if;
+         if St /= Ok then
+            Out_Initial := Empty_Datagram;
+            Status := St;
+            return;
+         end if;
       end if;
 
       for K in 1 .. Num_Chunks loop
@@ -2902,6 +2939,8 @@ package body Sparquic.Connection is
       Sel_KEX         : Key_Exchange_Group;
       Cli_PubKey      : X25519_Key;
       Cli_P256_Pub    : ECDSA_P256.P256_Public_Point;
+      Cli_Hybrid      : Hybrid_Client_Share;
+      Hybrid_Secret   : Byte_Array (1 .. 64) := [others => 0];
       Needs_HRR       : Boolean;
       HRR_Grp         : U16;
       Neg_AEAD        : AEAD_Algorithm;
@@ -2930,6 +2969,7 @@ package body Sparquic.Connection is
       St              : Status_Code;
    begin
       Out_Initial := Empty_Datagram;
+      HS.Server_Initial_Continuation := Empty_Datagram;
       Out_Handshake := Empty_Datagram;
       Out_Handshake_2 := Empty_Datagram;
       Out_Handshake_3 := Empty_Datagram;
@@ -2945,6 +2985,8 @@ package body Sparquic.Connection is
          Selected_KEX     => Sel_KEX,
          Client_X25519    => Cli_PubKey,
          Client_P256      => Cli_P256_Pub,
+         Client_Hybrid    => Cli_Hybrid,
+         Hybrid_Only      => TLS_Cfg.Require_Hybrid_KEX,
          Needs_HRR        => Needs_HRR,
          HRR_Group        => HRR_Grp,
          Params           => Conn.Peer_Params,
@@ -3010,7 +3052,7 @@ package body Sparquic.Connection is
                         PN_Len       => 2,
                         Plain_Frames => HRR_Frames (1 .. W1 + W2),
                         Keys         => Conn.Init_Server_Keys,
-                        Pad_To_1200  => False,
+                        Pad_To_1200  => TLS_Cfg.Require_Hybrid_KEX,
                         Out_Packet   => Out_Initial,
                         Status       => H_St,
                         Version      => Conn.Version);
@@ -3056,10 +3098,13 @@ package body Sparquic.Connection is
             Err_To_Send : constant U64 :=
               (if Conn.Peer_Params.TP_Error /= Err_No_Error
                then Conn.Peer_Params.TP_Error
+               elsif TLS_Cfg.Require_Hybrid_KEX and then (St = Auth_Failed or else Needs_HRR)
+               then Err_Crypto_Handshake_Failure
                else Err_Transport_Parameter_Error);
          begin
             if Conn.Peer_Params.TP_Error /= Err_No_Error
               or else Orig_St = Invalid_Header
+              or else (TLS_Cfg.Require_Hybrid_KEX and then Orig_St = Auth_Failed)
               or else Needs_HRR
             then
                Build_Initial_Close_Packet
@@ -3096,12 +3141,45 @@ package body Sparquic.Connection is
       Conn.Negotiated_Cipher := Neg_AEAD;
 
       --  Optional RFC 8446 / 9001 0-RTT PSK & Anti-Replay Verification (1-RTT CH1 only)
-      if Use_0RTT and then not HS.HRR_Sent and then CH_Offset = 1 and then CH_Consumed >= 47 then
+      if Use_0RTT and then not TLS_Cfg.Require_Hybrid_KEX
+        and then not HS.HRR_Sent and then CH_Offset = 1 and then CH_Consumed >= 47
+      then
          Try_Accept_Client_0RTT
            (Conn, HS, Ticket_Key, Replay, CH_Consumed, Neg_AEAD, Is_V2, Cur_Ms);
       end if;
 
-      if Sel_KEX = KEX_SECP256R1 then
+      if Sel_KEX = KEX_X25519MLKEM768 then
+         declare
+            Ciphertext : MLKEM768_Ciphertext;
+            KEM_Secret : MLKEM768_Secret;
+            KEM_Ok     : Boolean;
+         begin
+            Shared := Scalar_Mult (Conn.Local_Secret, Cli_Hybrid (1185 .. 1216));
+            if Is_All_Zero (Shared) then
+               Build_Initial_Close_Packet
+                 (Conn.Remote_CID, Conn.Local_CID, Conn.Init_Server_Keys,
+                  Err_Crypto_Illegal_Parameter, Out_Initial, Conn.Version);
+               Conn.Active := False;
+               Status := Auth_Failed;
+               return;
+            end if;
+
+            MLKEM768_Encapsulate (Cli_Hybrid (1 .. 1184), Ciphertext, KEM_Secret, KEM_Ok);
+            if not KEM_Ok then
+               Build_Initial_Close_Packet
+                 (Conn.Remote_CID, Conn.Local_CID, Conn.Init_Server_Keys,
+                  Err_Crypto_Illegal_Parameter, Out_Initial, Conn.Version);
+               Conn.Active := False;
+               Status := Auth_Failed;
+               return;
+            end if;
+
+            Hybrid_Secret := KEM_Secret & Shared;
+            Encode_Server_Hello_Hybrid
+              (Conn.Server_Random, Ciphertext & Server_Pub, Neg_AEAD,
+               SH_Buf, 1, SH_Len, St, Cli_SID, Cli_SID_Len);
+         end;
+      elsif Sel_KEX = KEX_SECP256R1 then
          declare
             P256_Priv   : ECDSA_P256.P256_Scalar;
             P256_Shared : ECDSA_P256.P256_Coord;
@@ -3177,7 +3255,8 @@ package body Sparquic.Connection is
                Is_V2                => Is_V2);
          else
             Compute_Handshake_Keys_384
-              (Shared_Secret        => Shared,
+              (Shared_Secret        => (if Sel_KEX = KEX_X25519MLKEM768
+                                       then Hybrid_Secret else Byte_Array (Shared)),
                CH_SH_Hash           => CH_SH_Hash_384,
                Handshake_Secret_384 => Conn.Handshake_Secret_384,
                Client_HS_Keys       => Conn.HS_Client_Keys,
@@ -3198,7 +3277,8 @@ package body Sparquic.Connection is
                Is_V2            => Is_V2);
          else
             Compute_Handshake_Keys_Alg
-              (Shared_Secret    => Shared,
+              (Shared_Secret    => (if Sel_KEX = KEX_X25519MLKEM768
+                                       then Hybrid_Secret else Byte_Array (Shared)),
                CH_SH_Hash       => CH_SH_Hash,
                Alg              => Neg_AEAD,
                Handshake_Secret => Conn.Handshake_Secret,
@@ -3289,6 +3369,7 @@ package body Sparquic.Connection is
             SH_Data         => SH_Buf (1 .. SH_Len),
             HS_Data         => HS_Stream (1 .. HS_Total),
             Out_Initial     => Out_Initial,
+            Out_Initial_2   => HS.Server_Initial_Continuation,
             Out_Handshake   => Out_Handshake,
             Out_Handshake_2 => Out_Handshake_2,
             Out_Handshake_3 => Out_Handshake_3,
@@ -3298,7 +3379,8 @@ package body Sparquic.Connection is
             Version         => Conn.Version,
             Init_Crypto_Off => Init_Off_Arg,
             Init_PN         => (if HS.HRR_Sent then 1 else 0),
-            Init_PN_Window  => HS.Init_PN_Window);
+            Init_PN_Window  => HS.Init_PN_Window,
+            Split_Initial   => Sel_KEX = KEX_X25519MLKEM768);
       end;
       if St /= Ok then
          Conn.Active := False;
@@ -3306,10 +3388,26 @@ package body Sparquic.Connection is
          return;
       end if;
 
+      if Sel_KEX = KEX_X25519MLKEM768
+        and then U64 (Natural'Max
+          (Out_Initial.Length, Natural'Max (HS.Server_Initial_Continuation.Length,
+           Natural'Max (Out_Handshake.Length, Natural'Max (Out_Handshake_2.Length,
+           Natural'Max (Out_Handshake_3.Length, Out_Handshake_4.Length))))))
+          > Conn.Peer_Params.Max_UDP_Payload_Size
+      then
+         Build_Initial_Close_Packet
+           (Conn.Remote_CID, Conn.Local_CID, Conn.Init_Server_Keys,
+            Err_Crypto_Handshake_Failure, Out_Initial, Conn.Version);
+         Conn.Active := False;
+         Status := Auth_Failed;
+         return;
+      end if;
+
       Conn.Active := True;
       Conn.Is_Server := True;
       Conn.State := QUIC_Handshake;
-      Conn.Next_Init_PN := (if HS.HRR_Sent then 2 else 1);
+      Conn.Next_Init_PN := (if HS.HRR_Sent then 2 else 1)
+        + (if Sel_KEX = KEX_X25519MLKEM768 then 1 else 0);
       Status := Ok;
    end Complete_Server_Initial_Core;
 
@@ -6784,7 +6882,8 @@ package body Sparquic.Connection is
       Out_Packet             : out Datagram;
       Status                 : out Status_Code;
       Include_Handshake_Done : Boolean := True;
-      Cur_Ms                 : U64 := 0)
+      Cur_Ms                 : U64 := 0;
+      Issue_Ticket           : Boolean := True)
    is
       Frame_Buf : Datagram_Buffer := [others => 0];
       Pos       : Positive := 1;
@@ -6823,7 +6922,7 @@ package body Sparquic.Connection is
          return;
       end if;
 
-      if Pos <= Max_Datagram_Size - 32 then
+      if Issue_Ticket and then Pos <= Max_Datagram_Size - 32 then
          declare
             Pos_With_Tkt : Positive := Pos;
             Tkt_St       : Status_Code;

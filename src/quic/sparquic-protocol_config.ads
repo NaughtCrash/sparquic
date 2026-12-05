@@ -222,6 +222,8 @@ package Sparquic.Protocol_Config is
    Err_Key_Update_Error         : constant U64 := 16#0E#;
    Err_AEAD_Limit_Reached       : constant U64 := 16#0F#;
    Err_No_Viable_Path           : constant U64 := 16#10#;
+   Err_Crypto_Handshake_Failure : constant U64 := 16#0128#;
+   Err_Crypto_Illegal_Parameter : constant U64 := 16#012F#;
    Err_Crypto_No_App_Protocol   : constant U64 := 16#0178#; --  TLS no_application_protocol
 
    --  =========================================================================

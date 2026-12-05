@@ -88,10 +88,12 @@
 
 #include <openssl/bn.h>
 #include <openssl/core_names.h>
+#include <openssl/crypto.h>
 #include <openssl/ec.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/param_build.h>
+#include <openssl/params.h>
 #include <openssl/pem.h>
 #include <openssl/rsa.h>
 #include <openssl/sha.h>
@@ -886,6 +888,52 @@ void quic_hw_ed25519_sign(const uint8_t *seed32, const uint8_t *msg, int len,
       EVP_DigestSign(mctx, sig64, &siglen, msg, (size_t)len) <= 0) {
     memset(sig64, 0, 64);
   }
+}
+
+/* OpenSSL 3.5 added ML-KEM. Classical builds can still use older libcrypto. */
+int quic_mlkem768_available(void) {
+#if OPENSSL_VERSION_NUMBER >= 0x30500000L
+  EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(NULL, "ML-KEM-768", NULL);
+  EVP_KEM *kem = EVP_KEM_fetch(NULL, "ML-KEM-768", NULL);
+  int available = ctx != NULL && kem != NULL;
+  EVP_KEM_free(kem);
+  EVP_PKEY_CTX_free(ctx);
+  return available;
+#else
+  return 0;
+#endif
+}
+
+int quic_mlkem768_encapsulate(uint8_t public_key[1184],
+                             uint8_t ciphertext[1088], uint8_t secret[32]) {
+  int ok = 0;
+#if OPENSSL_VERSION_NUMBER >= 0x30500000L
+  EVP_PKEY *key = NULL;
+  EVP_PKEY_CTX *enc = NULL;
+  EVP_PKEY_CTX *import = EVP_PKEY_CTX_new_from_name(NULL, "ML-KEM-768", NULL);
+  OSSL_PARAM params[] = {
+      OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_PUB_KEY, public_key, 1184),
+      OSSL_PARAM_construct_end()};
+  size_t ciphertext_len = 1088, secret_len = 32;
+  if (import && EVP_PKEY_fromdata_init(import) > 0 &&
+      EVP_PKEY_fromdata(import, &key, EVP_PKEY_PUBLIC_KEY, params) > 0) {
+    enc = EVP_PKEY_CTX_new_from_pkey(NULL, key, NULL);
+    ok = enc && EVP_PKEY_public_check(enc) > 0 &&
+         EVP_PKEY_encapsulate_init(enc, NULL) > 0 &&
+         EVP_PKEY_encapsulate(enc, ciphertext, &ciphertext_len, secret, &secret_len) > 0 &&
+         ciphertext_len == 1088 && secret_len == 32;
+  }
+  EVP_PKEY_CTX_free(enc);
+  EVP_PKEY_free(key);
+  EVP_PKEY_CTX_free(import);
+#else
+  (void)public_key;
+#endif
+  if (!ok) {
+    memset(ciphertext, 0, 1088);
+    OPENSSL_cleanse(secret, 32);
+  }
+  return ok;
 }
 
 static _Thread_local uint8_t tl_p256_priv[32];

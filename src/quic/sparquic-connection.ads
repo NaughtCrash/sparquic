@@ -53,6 +53,7 @@ package Sparquic.Connection is
    --  Released immediately upon reaching QUIC_Established so idle/active connections pay 0 B.
    type Handshake_Buffer is record
       Init_Ranges        : Init_Range_Array;
+      Server_Initial_Continuation : Datagram;
       Transcript         : Transcript_Buffer;
       Transcript_Len     : Transcript_Length;
       Max_Client_Init_PN : Packet_Number_Value;
@@ -68,6 +69,7 @@ package Sparquic.Connection is
 
    Empty_Handshake_Buffer : constant Handshake_Buffer :=
      (Init_Ranges        => [others => Empty_Init_Range],
+      Server_Initial_Continuation => Empty_Datagram,
       Transcript         => [others => 0],
       Transcript_Len     => 0,
       Max_Client_Init_PN => 0,
@@ -117,6 +119,7 @@ package Sparquic.Connection is
    type SNI_Cert_Array is array (SNI_Cert_Index) of SNI_Cert_Entry;
 
    type Server_TLS_Config is record
+      Require_Hybrid_KEX  : Boolean          := False;
       Scheme              : Signature_Scheme := Scheme_Ed25519;
       Cert_DER            : Cert_Buffer      := [others => 0];
       Cert_Len            : Natural          := 0;
@@ -1289,7 +1292,8 @@ package Sparquic.Connection is
       Out_Packet             : out Datagram;
       Status                 : out Status_Code;
       Include_Handshake_Done : Boolean := True;
-      Cur_Ms                 : U64 := 0)
+      Cur_Ms                 : U64 := 0;
+      Issue_Ticket           : Boolean := True)
    with
      Pre  => Conn.Active
        and then Conn.Is_Server

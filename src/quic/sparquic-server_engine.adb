@@ -373,7 +373,8 @@ is
       Metrics    : in out Server_Metrics;
       To         : Endpoint;
       Pending    : in out Datagram;
-      Next_Pk    : Datagram)
+      Next_Pk    : Datagram;
+      Limit      : Datagram_Length)
    with
      Global => (In_Out => Network),
      Post   => Conn.Active = Conn'Old.Active
@@ -387,7 +388,7 @@ is
       end if;
       if Pending.Length = 0 then
          Pending := Next_Pk;
-      elsif Pending.Length <= Max_Datagram_Size - Next_Pk.Length then
+      elsif Pending.Length + Next_Pk.Length <= Limit then
          for I in 1 .. Next_Pk.Length loop
             pragma Loop_Invariant (Pending.Length <= Max_Datagram_Size - Next_Pk.Length);
             Pending.Data (Pending.Length + I) := Next_Pk.Data (I);
@@ -409,7 +410,8 @@ is
       Out_HS     : Raw_Datagram;
       Out_HS_2   : Raw_Datagram;
       Out_HS_3   : Raw_Datagram;
-      Out_HS_4   : Raw_Datagram)
+      Out_HS_4   : Raw_Datagram;
+      Out_Init_2 : Raw_Datagram)
    with
      Global => (In_Out => Network),
      Post   => Conn.Active = Conn'Old.Active
@@ -418,12 +420,15 @@ is
        and then Conn.HS_Retries = Conn'Old.HS_Retries
    is
       Coalesced_Pkt : Datagram := Empty_Datagram;
+      Limit : constant Datagram_Length := Datagram_Length
+        (U64'Min (U64 (Max_Datagram_Size), Conn.Peer_Params.Max_UDP_Payload_Size));
    begin
-      Coalesce_Or_Enqueue (Conn, TX_Q, Pending_TX, Metrics, To, Coalesced_Pkt, To_Datagram (Out_Init));
-      Coalesce_Or_Enqueue (Conn, TX_Q, Pending_TX, Metrics, To, Coalesced_Pkt, To_Datagram (Out_HS));
-      Coalesce_Or_Enqueue (Conn, TX_Q, Pending_TX, Metrics, To, Coalesced_Pkt, To_Datagram (Out_HS_2));
-      Coalesce_Or_Enqueue (Conn, TX_Q, Pending_TX, Metrics, To, Coalesced_Pkt, To_Datagram (Out_HS_3));
-      Coalesce_Or_Enqueue (Conn, TX_Q, Pending_TX, Metrics, To, Coalesced_Pkt, To_Datagram (Out_HS_4));
+      Coalesce_Or_Enqueue (Conn, TX_Q, Pending_TX, Metrics, To, Coalesced_Pkt, To_Datagram (Out_Init), Limit);
+      Coalesce_Or_Enqueue (Conn, TX_Q, Pending_TX, Metrics, To, Coalesced_Pkt, To_Datagram (Out_Init_2), Limit);
+      Coalesce_Or_Enqueue (Conn, TX_Q, Pending_TX, Metrics, To, Coalesced_Pkt, To_Datagram (Out_HS), Limit);
+      Coalesce_Or_Enqueue (Conn, TX_Q, Pending_TX, Metrics, To, Coalesced_Pkt, To_Datagram (Out_HS_2), Limit);
+      Coalesce_Or_Enqueue (Conn, TX_Q, Pending_TX, Metrics, To, Coalesced_Pkt, To_Datagram (Out_HS_3), Limit);
+      Coalesce_Or_Enqueue (Conn, TX_Q, Pending_TX, Metrics, To, Coalesced_Pkt, To_Datagram (Out_HS_4), Limit);
       if Coalesced_Pkt.Length > 0 then
          Enqueue_Checked (Conn, TX_Q, Pending_TX, Metrics, To, Coalesced_Pkt);
       end if;
@@ -2152,7 +2157,7 @@ is
                      From_Datagram (Out_HS),
                      From_Datagram (Out_HS_2),
                      From_Datagram (Out_HS_3),
-                     From_Datagram (Out_HS_4));
+                     From_Datagram (Out_HS_4), Get_Initial_Continuation (S.HS, Idx));
                   declare
                      Init_Skip : Natural;
                      Skip_St   : Status_Code;
@@ -2394,7 +2399,7 @@ is
                   From_Datagram (Out_HS),
                   From_Datagram (Out_HS_2),
                   From_Datagram (Out_HS_3),
-                  From_Datagram (Out_HS_4));
+                  From_Datagram (Out_HS_4), Get_Initial_Continuation (S.HS, Idx));
                declare
                   Init_Skip : Natural;
                   Skip_St   : Status_Code;
@@ -2471,7 +2476,8 @@ is
                      begin
                         Send_Server_HS_Flight
                           (Conns (Idx), S.TX_Q, S.Pending_TX, S.Metrics, From_Peer,
-                           Flight.Init, Flight.HS_1, Flight.HS_2, Flight.HS_3, Flight.HS_4);
+                           Flight.Init, Flight.HS_1, Flight.HS_2, Flight.HS_3, Flight.HS_4,
+                           Get_Initial_Continuation (S.HS, Idx));
                      end;
                      Conns (Idx).Last_HS_Sent_Ms := Cur_Ms;
                   end if;
@@ -2820,7 +2826,8 @@ is
                            Out_Packet             => Bundle_Pkt,
                            Status                 => Ctrl_St,
                            Include_Handshake_Done => True,
-                           Cur_Ms                 => Cur_Ms);
+                           Cur_Ms                 => Cur_Ms,
+                           Issue_Ticket           => not Cfg.TLS_Cfg.Require_Hybrid_KEX);
                         if Ctrl_St = Ok and then Bundle_Pkt.Length > 0 then
                            Register_Alt_CID (S.Table, Idx, Alt_CID);
                            if Out_Ack.Length > 0
@@ -3640,7 +3647,8 @@ is
                         if Flight.Init.Length > 0 then
                            Send_Server_HS_Flight
                              (Conns (I), S.TX_Q, S.Pending_TX, S.Metrics, Dst,
-                              Flight.Init, Flight.HS_1, Flight.HS_2, Flight.HS_3, Flight.HS_4);
+                              Flight.Init, Flight.HS_1, Flight.HS_2, Flight.HS_3, Flight.HS_4,
+                              Get_Initial_Continuation (S.HS, I));
                         end if;
                      end;
                      Conns (I).Last_HS_Sent_Ms := Cur_Ms;
@@ -4024,6 +4032,11 @@ is
          Next_Cfg := Default_P256_Server_TLS_Config;
       else
          Next_Cfg := Default_Server_TLS_Config;
+      end if;
+
+      Next_Cfg.Require_Hybrid_KEX := CLI_Require_Hybrid_KEX;
+      if Next_Cfg.Require_Hybrid_KEX and then not MLKEM768_Available then
+         return;
       end if;
 
       if Has_Cert or else Has_Key then

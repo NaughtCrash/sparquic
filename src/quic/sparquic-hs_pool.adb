@@ -24,6 +24,12 @@ is
          (if K <= P.High_Water then P.Slots (K).Flight.Init.Length > 0
           else False)]);
 
+   function Get_Initial_Continuation
+     (P : HS_Pool_State; Idx : Conn_Index) return Raw_Datagram
+   is
+     (if P.Slot_Map (Idx) = 0 then Empty_Raw_Datagram
+      else From_Datagram (P.Slots (P.Slot_Map (Idx)).HS.Server_Initial_Continuation));
+
    function Get_Flight
      (P   : HS_Pool_State;
       Idx : Conn_Index) return Saved_HS_Flight

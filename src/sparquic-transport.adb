@@ -402,6 +402,9 @@ package body Sparquic.Transport is
       return Has_CLI_Flag (Flag_IPv6);
    end CLI_Use_IPv6;
 
+   function CLI_Require_Hybrid_KEX return Boolean is
+     (Has_CLI_Flag (Flag_Require_Hybrid_KEX));
+
    function CLI_Force_Retry return Boolean is
    begin
       return Has_CLI_Flag (Flag_Retry);

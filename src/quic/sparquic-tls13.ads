@@ -33,6 +33,7 @@ package Sparquic.TLS13 is
    Cipher_ChaCha20_Poly1305_SHA256 : constant U16 := 16#1303#;
    TLS_Version_1_3                 : constant U16 := 16#0304#;
    Group_SECP256R1                 : constant U16 := 16#0017#;
+   Group_X25519MLKEM768            : constant U16 := 16#11EC#;
    Group_X25519                    : constant U16 := 16#001D#;
    Sig_ECDSA_P256_SHA256           : constant U16 := 16#0403#;
    Sig_RSA_PSS_RSAE_SHA256         : constant U16 := 16#0804#;
@@ -62,7 +63,9 @@ package Sparquic.TLS13 is
 
    type Negotiated_ALPN is (ALPN_None, ALPN_Spark_QUIC, ALPN_HQ_Interop, ALPN_HQ_29, ALPN_H3);
    type Signature_Scheme is (Scheme_Ed25519, Scheme_ECDSA_P256, Scheme_RSA_PSS);
-   type Key_Exchange_Group is (KEX_X25519, KEX_SECP256R1);
+   type Key_Exchange_Group is (KEX_X25519, KEX_SECP256R1, KEX_X25519MLKEM768);
+   subtype Hybrid_Client_Share is Byte_Array (1 .. 1216);
+   subtype Hybrid_Server_Share is Byte_Array (1 .. 1120);
 
    subtype SNI_Host_Bytes  is Byte_Array (1 .. 128);
    subtype SNI_Host_Length is Natural range 0 .. 128;
@@ -292,21 +295,23 @@ package Sparquic.TLS13 is
       Server_HS_Keys   : out QUIC_Keys);
 
    procedure Compute_Handshake_Keys_Alg
-     (Shared_Secret    : X25519_Key;
+     (Shared_Secret    : Byte_Array;
       CH_SH_Hash       : SHA256_Digest;
       Alg              : AEAD_Algorithm;
       Handshake_Secret : out SHA256_Digest;
       Client_HS_Keys   : out QUIC_Keys;
       Server_HS_Keys   : out QUIC_Keys;
-      Is_V2            : Boolean := False);
+      Is_V2            : Boolean := False)
+   with Pre => Shared_Secret'Length in 32 | 64;
 
    procedure Compute_Handshake_Keys_384
-     (Shared_Secret        : X25519_Key;
+     (Shared_Secret        : Byte_Array;
       CH_SH_Hash           : SHA384_Digest;
       Handshake_Secret_384 : out SHA384_Digest;
       Client_HS_Keys       : out QUIC_Keys;
       Server_HS_Keys       : out QUIC_Keys;
-      Is_V2                : Boolean := False);
+      Is_V2                : Boolean := False)
+   with Pre => Shared_Secret'Length in 32 | 64;
 
    --  RFC 8446 Section 7.1: Derive Master Secret & QUIC 1-RTT Application keys
    --  from Handshake_Secret and SHA256(CH || SH || EE || Server_Finished).
@@ -980,7 +985,24 @@ package Sparquic.TLS13 is
             (for all I in 1 .. 32 =>
                Out_Buf (4 + I) = Sparquic.SHA256.Hash (CH1) (I)));
 
-   --  RFC 8446: Encode ServerHello with secp256r1 (0x0017) 65-byte uncompressed key_share.
+   --  RFC 10024: ServerHello carries the ML-KEM ciphertext followed by the X25519 share.
+   procedure Encode_Server_Hello_Hybrid
+     (Server_Random   : Random_Bytes;
+      Server_Share    : Hybrid_Server_Share;
+      Alg             : AEAD_Algorithm;
+      Buf             : in out Byte_Array;
+      Offset          : Positive;
+      Written         : out Natural;
+      Status          : out Status_Code;
+      Session_ID      : Session_ID_Bytes;
+      Session_ID_Len  : Session_ID_Length)
+   with
+     Pre => Buf'First = 1 and then Buf'Length <= Max_Datagram_Size,
+     Post => (if Status = Ok then Written = 1178 + Session_ID_Len
+              and then Offset <= Buf'Last
+              and then Written <= Buf'Last - Offset + 1 else Written = 0);
+
+   --  RFC 8446: Encode ServerHello with a 65-byte uncompressed P-256 key share.
    procedure Encode_Server_Hello_P256
      (Server_Random   : Random_Bytes;
       Server_Pub_P256 : P256_Public_Point;
@@ -1011,6 +1033,8 @@ package Sparquic.TLS13 is
       Selected_KEX     : out Key_Exchange_Group;
       Client_X25519    : out X25519_Key;
       Client_P256      : out P256_Public_Point;
+      Client_Hybrid    : out Hybrid_Client_Share;
+      Hybrid_Only      : Boolean;
       Needs_HRR        : out Boolean;
       HRR_Group        : out U16;
       Params           : out Transport_Params;

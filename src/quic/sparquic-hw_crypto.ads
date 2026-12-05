@@ -21,6 +21,22 @@ with Sparquic.Types; use Sparquic.Types;
 --     boundary because thread-safety is enforced inside quic_native.c without
 --     Ada-level shared variables.
 package Sparquic.HW_Crypto is
+   subtype MLKEM768_Public_Key is Byte_Array (1 .. 1184);
+   subtype MLKEM768_Ciphertext is Byte_Array (1 .. 1088);
+   subtype MLKEM768_Secret is Byte_Array (1 .. 32);
+
+   function MLKEM768_Available return Boolean with Global => null;
+
+   procedure MLKEM768_Encapsulate
+     (Public_Key : MLKEM768_Public_Key;
+      Ciphertext : out MLKEM768_Ciphertext;
+      Secret     : out MLKEM768_Secret;
+      Success    : out Boolean)
+   with
+     Global => null,
+     Post => (if not Success then
+       (for all B of Ciphertext => B = 0) and then (for all B of Secret => B = 0));
+
    subtype AES_Round_Keys is Byte_Array (1 .. 240);
    subtype AES_Key_Len    is Positive range 16 .. 32;
    subtype AES_Rounds     is Positive range 10 .. 14;

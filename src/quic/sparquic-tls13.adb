@@ -74,7 +74,7 @@ package body Sparquic.TLS13 is
    end Derive_Secret_384;
 
    procedure Compute_Handshake_Keys_Alg
-     (Shared_Secret    : X25519_Key;
+     (Shared_Secret    : Byte_Array;
       CH_SH_Hash       : SHA256_Digest;
       Alg              : AEAD_Algorithm;
       Handshake_Secret : out SHA256_Digest;
@@ -98,7 +98,7 @@ package body Sparquic.TLS13 is
    end Compute_Handshake_Keys_Alg;
 
    procedure Compute_Handshake_Keys_384
-     (Shared_Secret        : X25519_Key;
+     (Shared_Secret        : Byte_Array;
       CH_SH_Hash           : SHA384_Digest;
       Handshake_Secret_384 : out SHA384_Digest;
       Client_HS_Keys       : out QUIC_Keys;
@@ -2874,9 +2874,10 @@ package body Sparquic.TLS13 is
       end if;
    end Build_HRR_Message_Hash;
 
-   procedure Encode_Server_Hello_P256
+   procedure Encode_Server_Hello_Share
      (Server_Random   : Random_Bytes;
-      Server_Pub_P256 : P256_Public_Point;
+      Server_Share    : Byte_Array;
+      Group           : U16;
       Alg             : AEAD_Algorithm;
       Buf             : in out Byte_Array;
       Offset          : Positive;
@@ -2885,11 +2886,19 @@ package body Sparquic.TLS13 is
       Include_PSK_Ext : Boolean           := False;
       Session_ID      : Session_ID_Bytes  := Zero_Session_ID;
       Session_ID_Len  : Session_ID_Length := 0)
+   with
+     Pre => Buf'First = 1 and then Buf'Length <= Max_Handshake_Buf
+       and then Server_Share'First = 1 and then Server_Share'Length in 65 | 1120,
+     Post => (if Status = Ok then Offset <= Buf'Last
+       and then Written <= Buf'Last - Offset + 1
+       and then Written = 58 + Server_Share'Length + Session_ID_Len
+         + (if Include_PSK_Ext then 6 else 0)
+       and then Buf (Offset) = HS_Server_Hello else Written = 0)
    is
       PSK_Len   : constant Natural := (if Include_PSK_Ext then 6 else 0);
-      Ext_Total : constant Natural := 79 + PSK_Len; --  sv(6) + key_share(4+2+2+65=73) = 79
+      Ext_Total : constant Natural := 14 + Server_Share'Length + PSK_Len;
       Body_Len  : constant Natural := 40 + Session_ID_Len + Ext_Total;
-      Total_Len : constant Natural := 4 + Body_Len; --  123..161
+      Total_Len : constant Natural := 4 + Body_Len;
       CS_Code   : constant U16 :=
         (case Alg is
            when AEAD_AES_128_GCM       => Cipher_AES_128_GCM_SHA256,
@@ -2936,16 +2945,16 @@ package body Sparquic.TLS13 is
       Pos := Pos + 6;
 
       Write_U16 (Buf, Pos, Ext_Key_Share);
-      Write_U16 (Buf, Pos + 2, 69);
-      Write_U16 (Buf, Pos + 4, Group_SECP256R1);
-      Write_U16 (Buf, Pos + 6, 65);
+      Write_U16 (Buf, Pos + 2, U16 (4 + Server_Share'Length));
+      Write_U16 (Buf, Pos + 4, Group);
+      Write_U16 (Buf, Pos + 6, U16 (Server_Share'Length));
       Pos := Pos + 8;
 
-      for I in 1 .. 65 loop
+      for I in 1 .. Server_Share'Length loop
          pragma Loop_Invariant (Buf (Offset) = HS_Server_Hello);
-         Buf (Pos + I - 1) := Server_Pub_P256 (I);
+         Buf (Pos + I - 1) := Server_Share (I);
       end loop;
-      Pos := Pos + 65;
+      Pos := Pos + Server_Share'Length;
 
       if Include_PSK_Ext then
          Write_U16 (Buf, Pos, Ext_Pre_Shared_Key);
@@ -2955,7 +2964,42 @@ package body Sparquic.TLS13 is
 
       Written := Total_Len;
       Status  := Ok;
+   end Encode_Server_Hello_Share;
+
+   procedure Encode_Server_Hello_P256
+     (Server_Random   : Random_Bytes;
+      Server_Pub_P256 : P256_Public_Point;
+      Alg             : AEAD_Algorithm;
+      Buf             : in out Byte_Array;
+      Offset          : Positive;
+      Written         : out Natural;
+      Status          : out Status_Code;
+      Include_PSK_Ext : Boolean           := False;
+      Session_ID      : Session_ID_Bytes  := Zero_Session_ID;
+      Session_ID_Len  : Session_ID_Length := 0)
+   is
+   begin
+      Encode_Server_Hello_Share
+        (Server_Random, Server_Pub_P256, Group_SECP256R1, Alg, Buf, Offset,
+         Written, Status, Include_PSK_Ext, Session_ID, Session_ID_Len);
    end Encode_Server_Hello_P256;
+
+   procedure Encode_Server_Hello_Hybrid
+     (Server_Random   : Random_Bytes;
+      Server_Share    : Hybrid_Server_Share;
+      Alg             : AEAD_Algorithm;
+      Buf             : in out Byte_Array;
+      Offset          : Positive;
+      Written         : out Natural;
+      Status          : out Status_Code;
+      Session_ID      : Session_ID_Bytes;
+      Session_ID_Len  : Session_ID_Length)
+   is
+   begin
+      Encode_Server_Hello_Share
+        (Server_Random, Server_Share, Group_X25519MLKEM768, Alg, Buf, Offset,
+         Written, Status, False, Session_ID, Session_ID_Len);
+   end Encode_Server_Hello_Hybrid;
 
    procedure Decode_Client_Hello_KEX
      (Buf              : Byte_Array;
@@ -2967,6 +3011,8 @@ package body Sparquic.TLS13 is
       Selected_KEX     : out Key_Exchange_Group;
       Client_X25519    : out X25519_Key;
       Client_P256      : out P256_Public_Point;
+      Client_Hybrid    : out Hybrid_Client_Share;
+      Hybrid_Only      : Boolean;
       Needs_HRR        : out Boolean;
       HRR_Group        : out U16;
       Params           : out Transport_Params;
@@ -2992,6 +3038,8 @@ package body Sparquic.TLS13 is
       Ext_End      : Natural;
       Ext_Type     : U16;
       E_Len        : Natural;
+      Got_Hybrid   : Boolean := False;
+      Grp_Has_Hybrid : Boolean := False;
       Got_X25519   : Boolean := False;
       Got_P256     : Boolean := False;
       Grp_Has_X25  : Boolean := False;
@@ -3008,6 +3056,7 @@ package body Sparquic.TLS13 is
       Selected_KEX     := KEX_X25519;
       Client_X25519    := Zero_Key;
       Client_P256      := Zero_P256_Point;
+      Client_Hybrid    := [others => 0];
       Needs_HRR        := False;
       HRR_Group        := Group_X25519;
       Params           := Default_Transport_Params;
@@ -3141,6 +3190,10 @@ package body Sparquic.TLS13 is
                Grp      : U16;
                KLen     : Natural;
             begin
+               if Hybrid_Only and then List_Len /= E_Len - 2 then
+                  Status := Invalid_Length;
+                  return;
+               end if;
                if List_Len <= E_Len - 2 and then List_Len >= 4 then
                   KEnd := KPos + List_Len - 1;
                   while KPos <= KEnd - 3 loop
@@ -3150,9 +3203,23 @@ package body Sparquic.TLS13 is
                      KLen := Natural (Read_U16 (Buf, KPos + 2));
                      KPos := KPos + 4;
                      if KLen > KEnd - KPos + 1 then
+                        if Hybrid_Only then
+                           Status := Invalid_Length;
+                           return;
+                        end if;
                         exit;
                      end if;
-                     if Grp = Group_X25519 and then KLen = 32 then
+                     if Hybrid_Only and then Grp = Group_X25519MLKEM768 then
+                        if Got_Hybrid or else KLen /= Client_Hybrid'Length then
+                           Status := Invalid_Header;
+                           return;
+                        end if;
+                        for I in Client_Hybrid'Range loop
+                           pragma Loop_Invariant (KPos + 1215 <= KEnd);
+                           Client_Hybrid (I) := Buf (KPos + I - 1);
+                        end loop;
+                        Got_Hybrid := True;
+                     elsif Grp = Group_X25519 and then KLen = 32 then
                         for I in 1 .. 32 loop
                            pragma Loop_Invariant (KPos + 31 <= KEnd);
                            Client_X25519 (I) := Buf (KPos + I - 1);
@@ -3182,7 +3249,9 @@ package body Sparquic.TLS13 is
                   for I in 0 .. Num_G - 1 loop
                      pragma Loop_Invariant (Pos + 2 + GList_Len - 1 <= Ext_End);
                      G_Val := Read_U16 (Buf, Pos + 2 + 2 * I);
-                     if G_Val = Group_X25519 then
+                     if G_Val = Group_X25519MLKEM768 then
+                        Grp_Has_Hybrid := True;
+                     elsif G_Val = Group_X25519 then
                         Grp_Has_X25 := True;
                      elsif G_Val = Group_SECP256R1 then
                         Grp_Has_P256 := True;
@@ -3316,7 +3385,15 @@ package body Sparquic.TLS13 is
          return;
       end if;
 
-      if Got_X25519 then
+      if Hybrid_Only then
+         if not Grp_Has_Hybrid then
+            Status := Auth_Failed;
+            return;
+         end if;
+         Selected_KEX := KEX_X25519MLKEM768;
+         Needs_HRR := not Got_Hybrid;
+         HRR_Group := Group_X25519MLKEM768;
+      elsif Got_X25519 then
          Selected_KEX := KEX_X25519;
       elsif Got_P256 then
          Selected_KEX := KEX_SECP256R1;

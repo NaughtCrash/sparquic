@@ -96,6 +96,10 @@ is
      Global => null,
      Pre    => Is_Valid_HS_Pool (P);
 
+   function Get_Initial_Continuation
+     (P : HS_Pool_State; Idx : Conn_Index) return Raw_Datagram
+   with Global => null, Pre => Is_Valid_HS_Pool (P);
+
    function Get_Flight
      (P   : HS_Pool_State;
       Idx : Conn_Index) return Saved_HS_Flight

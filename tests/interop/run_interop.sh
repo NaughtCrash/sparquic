@@ -527,6 +527,39 @@ EOF
   SERVER_PID=""
 fi
 
+if "$OPENSSL_BIN" list -kem-algorithms 2>/dev/null | grep -F 'ML-KEM-768' >/dev/null; then
+  echo "=== Hybrid-only TLS 1.3 over QUIC ==="
+  "$SERVER_BIN" --dev-cert --require-hybrid-kex --workers 4 --port 4439 > "$SEC_TMP/hybrid.log" 2>&1 &
+  SERVER_PID=$!
+  sleep 0.4
+  if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+    cat "$SEC_TMP/hybrid.log" >&2
+    exit 1
+  fi
+  (cd "$ROOT_DIR/tests/interop/go_quic_client" && \
+    SPARK_HYBRID_KEX_TEST=1 SPARK_QUIC_ADDR_V4=127.0.0.1:4439 \
+      go test -v -count=1 -timeout 20s -run '^TestHybridOnlyKeyExchange$' .)
+  python3 - "$OPENSSL_BIN" "$ROOT_DIR/tests/interop/server_cert.pem" <<'PY'
+import subprocess
+import sys
+
+# The explicit key-share marker sends only the classical share in ClientHello 1.
+result = subprocess.run(
+    [sys.argv[1], "s_client", "-quic", "-connect", "127.0.0.1:4439",
+     "-alpn", "hq-interop", "-groups", "*X25519:X25519MLKEM768",
+     "-servername", "localhost", "-verify_hostname", "localhost",
+     "-CAfile", sys.argv[2], "-verify_return_error", "-brief", "-msg", "-no_ign_eof"],
+    input="", capture_output=True, text=True, timeout=15,
+)
+if (result.returncode or "CONNECTION ESTABLISHED" not in result.stderr
+        or "cf 21 ad 74" not in result.stdout.lower()):
+    raise SystemExit(f"Hybrid HelloRetryRequest failed:\n{result.stdout}\n{result.stderr}")
+print("OpenSSL verified the certificate and completed a hybrid HelloRetryRequest handshake.")
+PY
+  cleanup
+  SERVER_PID=""
+fi
+
 rm -rf "$SEC_TMP"
 
 echo ""

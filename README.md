@@ -140,6 +140,13 @@ make release TARGET_OS=windows
 
 ### Server & Client CLI Quickstart
 
+Use `--require-hybrid-kex` on the server to require the TLS 1.3
+`X25519MLKEM768` key exchange. This mode requires OpenSSL 3.5 or newer with
+ML-KEM-768 available. Clients must support the hybrid group. The server disables
+session tickets and 0-RTT in this mode. Certificate authentication uses the
+configured signing algorithm. The bundled Ada client currently uses classical
+key exchange.
+
 Production credentials fail closed (invalid `--cert`, `--key`, `--mtls-ca`, or `--config` exits nonzero at startup, and failed `SIGHUP` reloads preserve the active policy):
 
 ```bash

@@ -540,6 +540,7 @@ package body Test_HTTP3_QPACK is
          CKex       : Key_Exchange_Group;
          CX         : Sparquic.X25519.X25519_Key;
          CP         : P256_Public_Point;
+         Hybrid     : Hybrid_Client_Share;
          Need_H     : Boolean;
          H_Grp      : U16;
          TParams    : Transport_Params;
@@ -581,7 +582,7 @@ package body Test_HTTP3_QPACK is
 
                --  3. TLS 1.3 ClientHello + SNI + OCSP + HRR + TransportParams decoder
                Decode_Client_Hello_KEX
-                 (Fuzz_Buf, 1, Len, CRand, CSID, CSID_L, CKex, CX, CP, Need_H, H_Grp,
+                 (Fuzz_Buf, 1, Len, CRand, CSID, CSID_L, CKex, CX, CP, Hybrid, True, Need_H, H_Grp,
                   TParams, Neg_A, S_Ed, S_P, S_R, SHost, SLen, W_O, Off_A, MALPN, Cons, St);
 
                --  4. QPACK Huffman & Field Section decoders

@@ -35,6 +35,7 @@ package body Fuzz_Dispatch is
    Scratch_Client_Rnd  : Sparquic.TLS13.Random_Bytes := [others => 0];
    Scratch_Sess_ID     : Sparquic.TLS13.Session_ID_Bytes := [others => 0];
    Scratch_Sess_Len    : Sparquic.TLS13.Session_ID_Length := 0;
+   Scratch_Hybrid : Sparquic.TLS13.Hybrid_Client_Share := [others => 0];
    Scratch_KEX         : Sparquic.TLS13.Key_Exchange_Group := Sparquic.TLS13.KEX_X25519;
    Scratch_X25519      : Sparquic.X25519.X25519_Key := [others => 0];
    Scratch_P256        : Sparquic.ECDSA_P256.P256_Public_Point := [others => 0];
@@ -167,6 +168,8 @@ package body Fuzz_Dispatch is
          Selected_KEX     => Scratch_KEX,
          Client_X25519    => Scratch_X25519,
          Client_P256      => Scratch_P256,
+         Client_Hybrid    => Scratch_Hybrid,
+         Hybrid_Only      => True,
          Needs_HRR        => Scratch_Needs_HRR,
          HRR_Group        => Scratch_HRR_Group,
          Params           => Scratch_Params,
